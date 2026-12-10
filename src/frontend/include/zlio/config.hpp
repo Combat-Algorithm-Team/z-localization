@@ -181,7 +181,17 @@ struct InitializationConfig {
 };
 
 /// 汇集传感器与各算法阶段的配置。
+struct DuetConfig {
+    bool enabled = false;
+    bool fixed_lag = false;
+    Pose primary_from_secondary;
+    double rotation_std = .017453292519943295;
+    double translation_std = .02;
+    double history_seconds = 10.;
+    std::size_t maximum_history_points_per_sensor = 30000;
+};
 struct Config {
+    DuetConfig duet;
     /// 将雷达坐标转换到 IMU 坐标的刚性外参。
     Pose body_from_lidar;
     /// 固定重力模长，m/s²。

@@ -9,7 +9,9 @@
 #include <vector>
 
 #include "zlio/config.hpp"
-#include "zlio/filter.hpp"
+#include "zlio/fixed_lag.hpp"
+#include "zlio/duet_filter.hpp"
+#include "zlio/duet_runtime.hpp"
 #include "zlio/initialization.hpp"
 #include "zlio/input.hpp"
 #include "zlio/map.hpp"
@@ -21,6 +23,11 @@ class Preparation;
 /// 保存观测端点的后验及角速度测量。
 struct FrameResult {
     Estimate estimate;
+    std::optional<LagPacket> lag_packet;
+    double processing_ms = 0;
+    Pose secondary_extrinsic;
+    Mat6 extrinsic_covariance = Mat6::Zero();
+    std::array<std::size_t,2> duet_points{},duet_matches{},duet_history{};
     Vec3 angular_velocity = Vec3::Zero();
     Time begin = 0;
     std::vector<Vec3> cloud;  // 本次新增回波，已去畸变至 estimate 的 IMU 坐标系。
@@ -68,11 +75,13 @@ private:
     Config config_;
     Input input_;
     Initializer initializer_;
-    ErrorStateFilter filter_;
+    JointFilter filter_;
+    std::unique_ptr<DuetRuntime> duet_;
     Trajectory trajectory_;
     AdaptiveSampler sampler_;
     std::unique_ptr<Preparation> observations_;
     VoxelMap map_;
+    std::vector<MapPoint> lag_seed_;
     PlaneLinearizer linearizer_;
     bool initialized_ = false;
     double output_resolution_ = 0;

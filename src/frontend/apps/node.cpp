@@ -3,6 +3,7 @@
  * @brief 协调传感器输入、估计处理、会话切换和 ROS 发布。
  */
 #include "node.hpp"
+#include <sstream>
 
 #include <chrono>
 #include <cmath>
@@ -59,13 +60,14 @@ OdometryNode::~OdometryNode() {
     requestStop();
     if (worker_.joinable())
         worker_.join();
+    stopSmoother();
 }
 
 /// 构造使用相同算法配置、历史容量和输出分辨率的替代会话资源。
 OdometryNode::PreparedInput OdometryNode::prepareInput() const {
     PreparedInput prepared;
     prepared.odometry = std::make_unique<Odometry>(config_, input_limits_);
-    prepared.odometry->setOutputResolution(output_resolution_);
+    prepared.odometry->setOutputResolution(config_.duet.fixed_lag ? 0. : output_resolution_);
     prepared.predictor = std::make_unique<OutputPredictor>(
         Vec3(0, 0, -config_.gravity), config_.noise, input_limits_.imu_history);
     prepared.queue =
@@ -82,6 +84,7 @@ void OdometryNode::loadParameters() {
     frames_.world = declare_parameter<std::string>("world_frame", "odom");
     frames_.body = declare_parameter<std::string>("body_frame", "imu");
     lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/livox/lidar");
+    secondary_topic_ = declare_parameter<std::string>("secondary_lidar_topic", "/livox/lidar2");
     imu_topic_ = declare_parameter<std::string>("imu_topic", "/livox/imu");
     input_type_ = declare_parameter<std::string>("input_type", "pointcloud2");
     cloud_format_.time_field = declare_parameter<std::string>("point_time_field", "offset_time");
@@ -115,6 +118,10 @@ void OdometryNode::loadParameters() {
 
 /// 创建里程计和坐标变换发布器。
 void OdometryNode::setupPublishers() {
+    extrinsic_pub_=create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("/tdt_duet/primary_from_secondary",rclcpp::QoS(10));
+    duet_status_pub_=create_publisher<std_msgs::msg::String>("/tdt_duet/status",rclcpp::QoS(10));
+    if (config_.duet.fixed_lag)
+        smoother_status_ = create_publisher<std_msgs::msg::String>("/tdt_duet/smoother_status",10);
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("odometry", rclcpp::QoS(200));
     posterior_pub_ = create_publisher<nav_msgs::msg::Odometry>("lidar_odometry", rclcpp::QoS(100));
     frame_pub_ = create_publisher<localization_interfaces::msg::FrontendFrame>("frontend/frame",
@@ -123,7 +130,7 @@ void OdometryNode::setupPublishers() {
         "frontend/odometry", rclcpp::QoS(200));
     session_pub_ = create_publisher<localization_interfaces::msg::FrontendSession>(
         "frontend/session", rclcpp::QoS(1).transient_local());
-    if (declare_parameter<bool>("publish_tf", true))
+    if (declare_parameter<bool>("publish_tf", true) || config_.duet.fixed_lag)
         broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 }
 
@@ -170,6 +177,13 @@ void OdometryNode::setupServices() {
 void OdometryNode::setupSubscriptions() {
     // 传感器与 reset 共用默认互斥回调组；估计线程独立运行。
     const auto epoch = epoch_;
+    if(config_.duet.enabled) {
+        if(input_type_!="pointcloud2") throw std::invalid_argument("z-lio dual input requires timestamped PointCloud2");
+        secondary_sub_=create_subscription<sensor_msgs::msg::PointCloud2>(secondary_topic_,
+            rclcpp::SensorDataQoS().keep_last(200),[this,epoch](sensor_msgs::msg::PointCloud2::ConstSharedPtr message) {
+                if(armed_ && epoch==epoch_) onCloud(message,1);
+            });
+    }
     rclcpp::SubscriptionOptions imu_options, cloud_options;
     imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
         imu_topic_, rclcpp::SensorDataQoS().keep_last(4000),
@@ -209,8 +223,10 @@ void OdometryNode::startInput() {
     failure_reported_ = false;
     try {
         setupSubscriptions();
+        startSmoother();
         worker_ = std::thread([this] { work(); });
     } catch (...) {
+        stopSmoother();
         finished_.set_value();
         throw;
     }
@@ -220,10 +236,12 @@ void OdometryNode::startInput() {
 void OdometryNode::closeInput(InputQueue::CloseMode mode) {
     imu_sub_.reset();
     cloud_sub_.reset();
+    secondary_sub_.reset();
     livox_sub_.reset();
     queue_->close(mode);
     if (worker_.joinable())
         worker_.join();
+    stopSmoother();
 }
 
 /// 接收 IMU 并发布当前预测状态。
@@ -254,12 +272,14 @@ void OdometryNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
 }
 
 /// 解码点云并加入输入通道。
-void OdometryNode::onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message) {
+void OdometryNode::onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message, std::uint8_t sensor) {
     const InputQueue::Admission input(*queue_);
     if (!input)
         return;
     try {
-        queue_->push(decoder_->decode(*message));
+        auto points=decoder_->decode(*message);
+        for(auto& p:points) p.sensor=sensor;
+        queue_->push(std::move(points));
     } catch (const std::exception& error) {
         fail(std::string("PointCloud2 input failed: ") + error.what());
     }
@@ -376,20 +396,57 @@ void OdometryNode::collect(bool flush) {
         commit(odometry_->estimate());
         has_posterior_ = true;
     }
-    const auto results = odometry_->processAvailable(flush);
+    auto results = odometry_->processAvailable(flush);
     if (!results.empty())
         commit(results.back().estimate);
-    for (const auto& result : results) {
+    for (auto& result : results) {
         localization_interfaces::msg::FrontendFrame message;
         message.instance_id = reset_cache_.frontendInstanceId();
         message.epoch = epoch_;
-        message.sequence = ++sequence_;
+        if (!config_.duet.fixed_lag) message.sequence = ++sequence_;
         message.begin = static_cast<builtin_interfaces::msg::Time>(rclcpp::Time(result.begin));
         message.odometry = makeOdometryMessage(result.estimate, result.angular_velocity, frames_,
                                                config_.noise.gyro_sample_variance);
         message.matches = static_cast<std::uint32_t>(result.matches);
         message.lidar_updated = result.lidar_updated;
         message.cloud = makePointCloudMessage(result.cloud, message.odometry.header, frames_.body);
+        if (result.lag_packet) {
+            std_msgs::msg::String status;
+            std::ostringstream json;
+            json << "{\"state_dimension\":15,\"points\":[" << result.duet_points[0] << "," << result.duet_points[1]
+                 << "],\"matches_total\":" << result.matches << ",\"front_ms\":" << result.processing_ms << "}";
+            status.data=json.str(); duet_status_pub_->publish(status);
+            message.odometry.header.frame_id = "duet_raw_odom";
+            posterior_pub_->publish(message.odometry);
+            {
+                std::lock_guard<std::mutex> lock(smoother_mutex_);
+                if (smoother_queue_.size()>=256) throw InputDiscontinuity("fixed-lag input backlog exceeded 256 windows");
+                smoother_queue_.push_back(std::move(*result.lag_packet));
+            }
+            smoother_ready_.notify_one();
+            continue;
+        }
+        if(config_.duet.enabled) {
+            geometry_msgs::msg::PoseWithCovarianceStamped ext;
+            ext.header=message.odometry.header;ext.header.frame_id="front_mid360";
+            const auto& t=result.secondary_extrinsic.position; const auto& q=result.secondary_extrinsic.rotation;
+            ext.pose.pose.position.x=t.x();ext.pose.pose.position.y=t.y();ext.pose.pose.position.z=t.z();
+            ext.pose.pose.orientation.x=q.x();ext.pose.pose.orientation.y=q.y();
+            ext.pose.pose.orientation.z=q.z();ext.pose.pose.orientation.w=q.w();
+            // Internal [right rotation in L2, translation in L1] -> ROS [translation, left rotation in L1].
+            Mat6 coordinates=Mat6::Zero();coordinates.topRightCorner<3,3>().setIdentity();
+            coordinates.bottomLeftCorner<3,3>()=q.toRotationMatrix();
+            const Mat6 published_covariance=coordinates*result.extrinsic_covariance*coordinates.transpose();
+            for(int i=0;i<6;++i) for(int j=0;j<6;++j)
+                ext.pose.covariance[6*i+j]=published_covariance(i,j);
+            extrinsic_pub_->publish(ext);
+            std::ostringstream json;
+            json<<"{\"state_dimension\":21,\"points\":["<<result.duet_points[0]<<","<<result.duet_points[1]
+                <<"],\"matches\":["<<result.duet_matches[0]<<","<<result.duet_matches[1]
+                <<"],\"history\":["<<result.duet_history[0]<<","<<result.duet_history[1]
+                <<"],\"front_ms\":"<<result.processing_ms<<",\"updated\":"<<(result.lidar_updated?"true":"false")<<"}";
+            std_msgs::msg::String status;status.data=json.str();duet_status_pub_->publish(status);
+        }
         posterior_pub_->publish(message.odometry);
         frame_pub_->publish(message);
     }
@@ -402,17 +459,23 @@ void OdometryNode::collect(bool flush) {
 /// 按输入顺序运行核心估计并完成停止排空。
 void OdometryNode::work() {
     try {
+        DualInput merge(input_limits_.maximum_lidar_points);
         bool received_input = false;
         while (auto event = queue_->take()) {
             received_input = true;
             if (const auto* imu = std::get_if<Imu>(&*event))
                 odometry_->addImu(*imu);
-            else
-                odometry_->addScan(std::move(std::get<Scan>(*event)));
+            else {
+                auto scan=std::move(std::get<Scan>(*event));
+                if(config_.duet.enabled) scan=merge.push(std::move(scan));
+                if(!scan.empty()) odometry_->addScan(std::move(scan));
+            }
             collect();
         }
-        if (!queue_->failed())
+        if (!queue_->failed()) {
             collect(true);
+            if(config_.duet.enabled && merge.size()) RCLCPP_WARN(get_logger(),"duet EOF: %zu points outside common LiDAR coverage",merge.size());
+        }
         // 等待启动或尚无数据时，正常停止不属于初始化失败。
         if (!queue_->failed() && received_input && !odometry_->initialized())
             fail("initialization incomplete: " + odometry_->initializationStatus().reason);
@@ -421,6 +484,7 @@ void OdometryNode::work() {
     } catch (const std::exception& error) {
         fail(std::string("odometry processing failed: ") + error.what());
     }
+    stopSmoother();
     queue_->finish();
     finished_.set_value();
 }
@@ -429,15 +493,42 @@ void OdometryNode::work() {
 void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocity) {
     const auto odometry = makeOdometryMessage(estimate, angular_velocity, frames_,
                                               config_.noise.gyro_sample_variance);
-    odom_pub_->publish(odometry);
+    auto raw = odometry;
+    if (config_.duet.fixed_lag) raw.header.frame_id = "duet_raw_odom";
+    odom_pub_->publish(raw);
     localization_interfaces::msg::FrontendOdometry message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.odometry = odometry;
+    if (config_.duet.fixed_lag) {
+        const Pose correction = currentCorrection();
+        if (broadcaster_) {
+            geometry_msgs::msg::TransformStamped tf;
+            tf.header = odometry.header;
+            tf.child_frame_id = "duet_raw_odom";
+            tf.transform.translation.x = correction.position.x();
+            tf.transform.translation.y = correction.position.y();
+            tf.transform.translation.z = correction.position.z();
+            tf.transform.rotation.x = correction.rotation.x();
+            tf.transform.rotation.y = correction.rotation.y();
+            tf.transform.rotation.z = correction.rotation.z();
+            tf.transform.rotation.w = correction.rotation.w();
+            broadcaster_->sendTransform(tf);
+        }
+        auto& msg = message.odometry.pose;
+        const Pose aligned{correction.rotation*estimate.state.pose.rotation,correction.apply(estimate.state.pose.position)};
+        msg.pose.position.x=aligned.position.x(); msg.pose.position.y=aligned.position.y(); msg.pose.position.z=aligned.position.z();
+        msg.pose.orientation.x=aligned.rotation.x(); msg.pose.orientation.y=aligned.rotation.y();
+        msg.pose.orientation.z=aligned.rotation.z(); msg.pose.orientation.w=aligned.rotation.w();
+        Eigen::Map<Eigen::Matrix<double,6,6,Eigen::RowMajor>> cov(msg.covariance.data());
+        Mat6 A = Mat6::Zero();
+        A.topLeftCorner<3,3>() = A.bottomRightCorner<3,3>() = correction.rotation.toRotationMatrix();
+        cov = (A*cov*A.transpose()).eval();
+    }
     prediction_pub_->publish(message);
-    if (broadcaster_) {
+    if (broadcaster_ && !config_.duet.fixed_lag) {
         geometry_msgs::msg::TransformStamped transform;
-        transform.header = odometry.header;
+        transform.header = raw.header;
         transform.child_frame_id = frames_.body;
         transform.transform.translation.x = odometry.pose.pose.position.x;
         transform.transform.translation.y = odometry.pose.pose.position.y;

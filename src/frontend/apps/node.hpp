@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <condition_variable>
+#include <deque>
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 #include <localization_interfaces/msg/frontend_frame.hpp>
 #include <localization_interfaces/msg/frontend_odometry.hpp>
@@ -25,6 +27,9 @@
 #include <thread>
 
 #include "input.hpp"
+#include "zlio/duet_input.hpp"
+#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
+#include <std_msgs/msg/string.hpp>
 #include "ros.hpp"
 #include "zlio/odometry.hpp"
 #include "zlio/prediction.hpp"
@@ -66,7 +71,7 @@ private:
     /// 接收 IMU，推进独立预测器并保存估计输入。
     void onImu(sensor_msgs::msg::Imu::ConstSharedPtr message);
     /// 解码 PointCloud2 并转交输入队列。
-    void onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message);
+    void onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message, std::uint8_t sensor = 0);
     /// 解码 Livox 原始回波并转交输入队列。
     void onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr message);
     /// 关闭新准入并排空已接受输入。
@@ -83,6 +88,18 @@ private:
     void commit(const Estimate& estimate);
     /// 收集已就绪的观测结果并发布后验帧。
     void collect(bool flush = false);
+    void runSmoother();
+    void publishSmoothed(const LagOutput&, std::size_t backlog);
+    void startSmoother();
+    void stopSmoother();
+    Pose currentCorrection();
+    std::thread smoother_worker_;
+    std::mutex smoother_mutex_;
+    std::condition_variable smoother_ready_;
+    std::deque<LagPacket> smoother_queue_;
+    Pose smooth_from_raw_;
+    bool smoother_stopping_ = false;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr smoother_status_;
     /// 顺序消费传感器事件并汇合停止状态。
     void work();
     /// 发布高频里程计、会话身份和坐标变换。
@@ -90,6 +107,10 @@ private:
     /// 发布当前前端进程身份和代次。
     void publishSession();
 
+    std::string secondary_topic_;
+    rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr secondary_sub_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr extrinsic_pub_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr duet_status_pub_;
     Config config_;
     InputBufferLimits input_limits_;
     std::size_t maximum_queue_events_ = 8192;

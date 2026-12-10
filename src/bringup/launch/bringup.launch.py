@@ -1,4 +1,4 @@
-"""统一启动 ZLIO 前端、定位后端及可选的 Livox 驱动。"""
+"""统一启动 Z-LIO 双雷达前端、定位后端及可选的 Livox 驱动。"""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -16,16 +16,23 @@ def generate_launch_description():
         'frontend_config': PathJoinSubstitution([frontend, 'config', 'lio.yaml']),
         'backend_config': PathJoinSubstitution([backend, 'config', 'backend.yaml']),
         'driver': 'false',
-        'input_type': 'livox',
+        'input_type': 'pointcloud2',
         'lidar_topic': '/livox/lidar',
+        'secondary_lidar_topic': '/livox/lidar2',
+        'point_time_field': 'offset_time',
+        'point_time_scale': '1e-9',
+        'point_time_absolute': 'false',
+        'world_frame': 'odom',
+        'body_frame': 'imu',
+        'publish_tf': 'true',
         'imu_topic': '/livox/imu',
         'imu_acceleration_scale': '9.81',
         'use_sim_time': 'false',
         'wait_for_start': 'false',
-        'reset_mode': 'warm',
+        'reset_mode': 'cold',
         # 运行期输入中断由后端协调前端换代。
         'coordinated_reset': 'true',
-        'mode': 'config',
+        'mode': 'mapping',
         'prior_map': '',
         'rviz': 'false'
     }
@@ -53,6 +60,13 @@ def generate_launch_description():
                         for key in (
                             'input_type',
                             'lidar_topic',
+                            'secondary_lidar_topic',
+                            'point_time_field',
+                            'point_time_scale',
+                            'point_time_absolute',
+                            'world_frame',
+                            'body_frame',
+                            'publish_tf',
                             'imu_topic',
                             'imu_acceleration_scale',
                             'use_sim_time',

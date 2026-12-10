@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <stdexcept>
 
 #include "preparation.hpp"
@@ -33,6 +34,8 @@ Odometry::Odometry(Config config, InputBufferLimits limits)
     : config_(normalizeConfig(std::move(config))),
       input_(config_, limits),
       initializer_(config_),
+      filter_(config_.duet),
+      duet_(config_.duet.enabled && !config_.duet.fixed_lag ? std::make_unique<DuetRuntime>(config_):nullptr),
       sampler_(config_.sampling),
       observations_(std::make_unique<Preparation>(config_)),
       map_(config_.map),
@@ -50,6 +53,7 @@ void Odometry::setOutputResolution(double resolution) {
 }
 /// 建立新的 odom 规范，保留运动状态并从连续惯性历史恢复处理。
 bool Odometry::resetWarm() {
+    if (config_.duet.enabled) return false; // duet requires a cold reset, preserving no stale map.
     if (!initialized_ || !input_.imus().covers(filter_.state().time))
         return false;
     const Estimate previous = filter_.estimate();
@@ -68,7 +72,7 @@ bool Odometry::resetWarm() {
             .normalized();
     state.pose.position.setZero();
     state.velocity = world_rotation * state.velocity;
-    ErrorStateFilter next_filter;
+    JointFilter next_filter(config_.duet);
     next_filter.reset(state, warmCovariance(previous, world_rotation, yaw_gradient, config_));
     auto next = std::make_unique<Preparation>(config_);
     next->setOutputResolution(output_resolution_);
@@ -92,6 +96,10 @@ void Odometry::addImu(const Imu& sample) {
 }
 /// 接收雷达回波并尝试推进启动会话。
 void Odometry::addScan(Scan scan) {
+    if(config_.duet.enabled && std::any_of(scan.begin(),scan.end(),[](const Point& p){return p.sensor>1;}))
+        throw std::invalid_argument("duet sensor ID must be 0 or 1");
+    if(!initialized_ && config_.duet.enabled)
+        scan.erase(std::remove_if(scan.begin(),scan.end(),[](const Point& p){return p.sensor!=0;}),scan.end());
     input_.addScan(std::move(scan));
     if (!initialized_)
         tryInitialize();
@@ -107,6 +115,8 @@ void Odometry::acceptInitialization(const InitializationResult& result, Time end
     filter_.reset(result.estimate.state, result.estimate.covariance);
     gravity_ = result.gravity;
     map_.insert(result.map);
+    if (config_.duet.fixed_lag) lag_seed_ = result.map;
+    if(duet_) duet_->seed(result.map,end);
     initialized_ = true;
     initialization_time_ = end;
     input_.start(end);
@@ -155,12 +165,28 @@ void Odometry::predictTo(Time time) {
 }
 /// 处理一个观测端点并按融合状态提交后验。
 FrameResult Odometry::process(Time end) {
+    const auto started = std::chrono::steady_clock::now();
     const Time observation_begin = input_.consumed();
     predictTo(end);
     const Time begin =
         std::max({end - nanoseconds(config_.window.maximum_interval), initialization_time_,
                   input_.imus().minimumTime().value_or(initialization_time_)});
     const Vec6 curvature = trajectory_.curvature(input_.imus(), filter_.state(), begin);
+
+    if(duet_) {
+        auto output=duet_->process(input_.points(end),filter_,trajectory_,observation_begin,output_resolution_,curvature);
+        input_.advance(end,output.next_interval);
+        trajectory_.discardBefore(end-nanoseconds(config_.window.maximum_interval));
+        FrameResult result;
+        result.estimate=filter_.estimate(); result.angular_velocity=input_.imus().at(end).angular_velocity;
+        result.begin=observation_begin;result.cloud=std::move(output.cloud);result.lidar_updated=output.accepted;
+        result.matches=output.matches[0]+output.matches[1];result.duet_points=output.points;
+        result.duet_matches=output.matches;result.duet_history=output.history;
+        result.secondary_extrinsic=filter_.extrinsic();
+        result.extrinsic_covariance=filter_.jointCovariance().bottomRightCorner<6,6>();
+        result.processing_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+        return result;
+    }
     auto sampled = observations_->build(input_.points(end), filter_.state(), trajectory_,
                                         {initialization_time_, input_.consumed()}, sampler_);
     UpdateResult update;
@@ -199,16 +225,50 @@ FrameResult Odometry::process(Time end) {
         next_interval = observationInterval(filter_.state(), info, last_observation.count,
                                             curvature, config_.window);
     }
+    FrameResult result;
+    if (config_.duet.fixed_lag) {
+        auto& packet = result.lag_packet.emplace();
+        packet.begin = observation_begin;
+        packet.endpoint = filter_.estimate();
+        packet.seed = std::move(lag_seed_);
+        auto& m = packet.measurements;
+        m.end = end;
+        const auto& history = input_.imus();
+        m.imus.push_back(history.at(observation_begin));
+        for (const auto& imu:history.samples())
+            if (imu.time>observation_begin && imu.time<end) m.imus.push_back(imu);
+        m.imus.push_back(history.at(end));
+        const auto points = input_.points(end);
+        for (const auto& w:points)
+            if (w.point.time>observation_begin) ++result.duet_points[w.point.sensor];
+        std::array<std::size_t,2> seen{};
+        for (const auto& w:points) {
+            auto p = w.point;
+            if (p.time<=observation_begin) continue;
+            const auto sensor = p.sensor;
+            const auto n = result.duet_points[sensor];
+            const auto budget = std::min<std::size_t>(128,n);
+            const auto i = seen[sensor]++;
+            if ((i+1)*budget/n == i*budget/n) continue;
+            if (sensor) p.position = config_.duet.primary_from_secondary.apply(p.position);
+            p.position = config_.body_from_lidar.apply(p.position);
+            m.raw.push_back(p);
+            ++packet.counts[sensor];
+        }
+        // The input scheduler retains a longer history for the shared sampler.
+        next_interval = config_.window.minimum_interval;
+        result.secondary_extrinsic = config_.duet.primary_from_secondary;
+    }
     input_.advance(end, next_interval);
     const Time oldest = end - nanoseconds(config_.window.maximum_interval);
     trajectory_.discardBefore(oldest);
-    FrameResult result;
     result.estimate = filter_.estimate();
     result.angular_velocity = input_.imus().at(end).angular_velocity;
     result.begin = observation_begin;
     result.cloud = std::move(sampled.output);
     result.matches = last_observation.count;
     result.lidar_updated = update.accepted;
+    result.processing_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
     return result;
 }
 

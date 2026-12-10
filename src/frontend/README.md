@@ -1,12 +1,14 @@
-# ZLIO · 激光惯性里程计
+# Z-LIO · 双雷达激光惯性里程计
 
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus)
 ![ROS 2 Humble](https://img.shields.io/badge/ROS_2-Humble-22314E?logo=ros)
 ![LiDAR–IMU](https://img.shields.io/badge/Sensors-LiDAR%20%2B%20IMU-287A6B)
 ![Odometry](https://img.shields.io/badge/Localization-Odometry-536A8A)
 
-ZLIO 是 [Z-Localization](../../README.md) 的激光惯性前端，ROS 包名为 `frontend`。
+Z-LIO 是 [本仓库](../../README.md) 的双雷达激光惯性前端，ROS 包名为 `frontend`。
 它接收带逐点时间的 LiDAR 点云和 IMU 数据，输出局部里程计、去畸变点云，以及随 IMU 更新的高频位姿预测。
+
+默认使用两路带逐点时间的 PointCloud2、主 IMU、固定外参 15 维前端和局部滑窗。外参、启动参数及算法边界见 [双雷达说明](../../docs/fixed-lag.md)。单雷达兼容模式需使用 `test/lio-single.yaml`。
 
 [项目结构](#项目结构) · [环境与依赖](#环境与依赖) · [快速开始](#快速开始) · [参数配置](#参数配置) · [对外接口](#对外接口) · [致谢](#致谢)
 
@@ -61,12 +63,13 @@ ros2 launch frontend frontend.launch.py config:=/absolute/path/to/lio.yaml
 
 ### 话题
 
-下表列出默认话题名。输入话题可通过 `lidar_topic`、`imu_topic` 修改；相对名称也支持 ROS 命名空间和重映射。
+下表列出默认话题名。输入话题可通过 `lidar_topic`、`secondary_lidar_topic`、`imu_topic` 修改；相对名称也支持 ROS 命名空间和重映射。
 QoS 中的数字表示 keep-last 队列深度；未标注 transient local 的话题使用 volatile，不向新订阅者补发历史消息。
 
 | 话题 | 类型 | 方向 / 节点 | QoS | 内容 |
 | --- | --- | --- | --- | --- |
 | `/livox/lidar` | `livox_ros_driver2/msg/CustomMsg` 或 `sensor_msgs/msg/PointCloud2` | `/zlio` 订阅 | best effort，200 | LiDAR 输入；消息类型由 `input_type` 决定 |
+| `/livox/lidar2` | `sensor_msgs/msg/PointCloud2` | `/zlio` 订阅 | best effort，200 | 副雷达输入；双雷达仅支持逐点 PointCloud2 |
 | `/livox/imu` | `sensor_msgs/msg/Imu` | `/zlio` 订阅 | best effort，4000 | IMU 角速度与加速度 |
 | `/odometry` | `nav_msgs/msg/Odometry` | `/zlio` 发布；RViz 订阅 | reliable，200 | 随 IMU 更新的预测位姿、速度与协方差 |
 | `/lidar_odometry` | `nav_msgs/msg/Odometry` | `/zlio` 发布 | reliable，100 | 每个激光观测结束时的状态估计 |

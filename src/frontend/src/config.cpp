@@ -385,10 +385,24 @@ void validateMap(const MapConfig& map) {
 Config loadConfig(const std::string& path) {
     try {
         const auto root = YAML::LoadFile(path);
-        checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window"});
+        checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window", "duet"});
         require(root, "sensor", "sensor");
         Config config;
         readSensor(root["sensor"], config);
+        const auto d=root["duet"];
+        checkKeys(d,{"enabled","fixed_lag","rotation_xyzw","translation","rotation_std","translation_std","history_seconds","maximum_history_points_per_sensor"});
+        if(d) {
+            read(d,"enabled",config.duet.enabled);
+            read(d,"fixed_lag",config.duet.fixed_lag);
+            std::array<double,4> q{0,0,0,1}; std::array<double,3> t{0,0,0};
+            read(d,"rotation_xyzw",q); read(d,"translation",t);
+            config.duet.primary_from_secondary.rotation=Eigen::Quaterniond(q[3],q[0],q[1],q[2]);
+            config.duet.primary_from_secondary.position=Eigen::Map<Vec3>(t.data());
+            read(d,"rotation_std",config.duet.rotation_std);
+            read(d,"translation_std",config.duet.translation_std);
+            read(d,"history_seconds",config.duet.history_seconds);
+            read(d,"maximum_history_points_per_sensor",config.duet.maximum_history_points_per_sensor);
+        }
         readInitialization(root["initialization"], config);
         readFilter(root["filter"], config);
         readMap(root["map"], config.map);
@@ -418,6 +432,14 @@ Config normalizeConfig(Config config) {
 
 /// 校验算法参数、坐标变换与资源设置。
 void validateConfig(const Config& config) {
+    const auto& d=config.duet;
+    if (d.fixed_lag && !d.enabled) throw std::invalid_argument("fixed_lag requires dual input");
+    positive(d.rotation_std,"duet.rotation_std"); positive(d.translation_std,"duet.translation_std");
+    positive(d.history_seconds,"duet.history_seconds");
+    if(!d.primary_from_secondary.position.allFinite() || !d.primary_from_secondary.rotation.coeffs().allFinite() ||
+        std::abs(d.primary_from_secondary.rotation.norm()-1)>1e-6 ||
+        d.history_seconds>3600 || d.maximum_history_points_per_sensor<100 || d.maximum_history_points_per_sensor>1000000)
+        throw std::invalid_argument("invalid duet extrinsic or history capacity");
     validateInitialConditions(config);
     validateFilter(config);
     validateMap(config.map);

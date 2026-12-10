@@ -18,13 +18,17 @@ find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(localization_interfaces REQUIRED)
 find_package(livox_ros_driver2 REQUIRED)
 
 add_library(zlio
+    src/duet_filter.cpp
+    src/duet_runtime.cpp
     src/config.cpp
     src/execution.cpp
+    src/fixed_lag.cpp
     src/filter.cpp
     src/geometry.cpp
     src/inertial.cpp
@@ -53,9 +57,9 @@ target_compile_features(zlio PUBLIC cxx_std_17)
 target_link_libraries(zlio PUBLIC Eigen3::Eigen PRIVATE yaml-cpp Threads::Threads OpenMP::OpenMP_CXX)
 add_library(zlio::zlio ALIAS zlio)
 
-add_executable(zlio_node apps/main.cpp apps/node.cpp apps/input.cpp apps/ros.cpp)
+add_executable(zlio_node apps/main.cpp apps/node.cpp apps/smoother.cpp apps/input.cpp apps/ros.cpp)
 target_link_libraries(zlio_node zlio Threads::Threads)
-ament_target_dependencies(zlio_node rclcpp sensor_msgs nav_msgs std_srvs tf2_ros
+ament_target_dependencies(zlio_node rclcpp sensor_msgs nav_msgs geometry_msgs std_msgs std_srvs tf2_ros
     localization_interfaces livox_ros_driver2)
 add_executable(zlio_visualizer apps/visualization.cpp)
 target_include_directories(zlio_visualizer PRIVATE include)
@@ -79,7 +83,11 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/zlioConfig.cmake
 install(TARGETS zlio EXPORT zlioTargets
     ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 set(ZLIO_PUBLIC_HEADERS
+    include/zlio/duet_filter.hpp
+    include/zlio/duet_runtime.hpp
+    include/zlio/duet_input.hpp
     include/zlio/config.hpp
+    include/zlio/fixed_lag.hpp
     include/zlio/filter.hpp
     include/zlio/inertial.hpp
     include/zlio/initialization.hpp

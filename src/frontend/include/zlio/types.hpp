@@ -67,6 +67,7 @@ struct Point {
     Vec3 position = Vec3::Zero();
     Time time = 0;
     std::uint64_t id = 0;
+    std::uint8_t sensor = 0;
 };
 using Scan = std::vector<Point>;
 

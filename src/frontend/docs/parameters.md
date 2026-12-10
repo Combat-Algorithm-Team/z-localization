@@ -6,7 +6,7 @@
 
 ### YAML 参数
 
-算法配置见 [config/lio.yaml](../../../config/lio.yaml)，共 72 项。完整参数名为“小节名.键名”，如 `sensor.gravity`。
+算法配置见 [config/lio.yaml](../../../config/lio.yaml)，包含上游参数与双雷达扩展项。完整参数名为“小节名.键名”，如 `sensor.gravity`。
 表中默认值取自仓库 YAML，省略参数时则使用代码默认值。所有数值须有限；“正数”指大于零，“非负数”指不小于零，数组长度固定。
 `sensor.gravity` 和两项 `sensor.body_from_lidar` 必填。
 
@@ -86,7 +86,7 @@
 | 键 | 类型 / 单位 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `association_threads` | 整数，线程 | `2` | 点面匹配使用的线程数；`1` 单线程，`2` 允许主线程与一个工作线程并行 |
-| `maximum_iterations` | 整数，次 | `5` | 每次激光更新的最大迭代次数；须 `≥1` |
+| `maximum_iterations` | 整数，次 | `2` | 每次激光更新的最大迭代次数；须 `≥1` |
 | `convergence_tolerance` | 浮点，各导航分量的 SI 单位 | `0.001` | 各状态分量的更新量小于此值时满足收敛条件；使用各自 SI 单位，正数 |
 | `gyro_variance` | 浮点，rad²/s² | `0.25` | 在线 IMU 传播使用的角速度采样噪声方差；正数 |
 | `accel_variance` | 浮点，m²/s⁴ | `0.5` | 在线 IMU 传播使用的加速度采样噪声方差；正数 |
@@ -110,8 +110,8 @@
 | `minimum_size` | 浮点，m | `0.02` | 自适应采样允许的最小体素边长；正数 |
 | `maximum_size` | 浮点，m | `1.0` | 自适应采样允许的最大体素边长；正数 |
 | `history_size` | 整数，观测 | `5` | 平滑场景距离时保留的历史观测数；每次取点距中位数，再对历史求平均，须 `>0` |
-| `minimum_points` | 浮点，点 | `1000` | 小尺度场景下的目标采样点数下限；正数，非实际点数保证 |
-| `maximum_points` | 浮点，点 | `4000` | 大尺度场景下的目标采样点数上限；正数，非实际点数硬限制 |
+| `minimum_points` | 浮点，点 | `450` | 小尺度场景下的目标采样点数下限；正数，非实际点数保证 |
+| `maximum_points` | 浮点，点 | `750` | 大尺度场景下的目标采样点数上限；正数，非实际点数硬限制 |
 | `scale_threshold` | 浮点，m | `30.0` | 平滑后的点距中位数达到此值时，目标点数取 `maximum_points`；正数 |
 | `exponent` | 浮点，无量纲 | `2.0` | 控制目标点数随场景距离增大的速度；越大越早接近点数上限，须 `>1` |
 | `proportional_scale` | 浮点，无量纲 | `0.1` | 点数误差相对目标点数的调节尺度；越小，比例增益越快增大，正数 |
@@ -125,8 +125,8 @@
 
 | 键 | 类型 / 单位 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `maximum_interval` | 浮点，s | `0.12` | 激光更新目标间隔的上限，也是点云采样历史的最长保留时长；正数 |
-| `minimum_interval` | 浮点，s | `0.03` | 激光更新目标间隔的下限；至少 `1 ns`，且不超过 `maximum_interval` 的一半 |
+| `maximum_interval` | 浮点，s | `0.06` | 激光更新目标间隔的上限，也是点云采样历史的最长保留时长；正数 |
+| `minimum_interval` | 浮点，s | `0.02` | 激光更新目标间隔的下限；至少 `1 ns`，且不超过 `maximum_interval` 的一半 |
 | `normalized_error` | 浮点，无量纲 | `2.0` | 允许的运动外推误差，以点面噪声归一化；越小更新越频繁，正数 |
 
 ### Launch 参数
@@ -138,13 +138,14 @@
 | 参数 | 类型 | 默认值 | 含义 |
 | --- | --- | --- | --- |
 | `config` | 路径 | `<frontend share>/config/lio.yaml` | 前端算法 YAML 路径，传给节点的 `config_file` |
-| `input_type` | 字符串 | `livox` | LiDAR 消息格式：`livox` 对应 `CustomMsg`，`pointcloud2` 对应 `PointCloud2` |
+| `input_type` | 字符串 | `pointcloud2` | LiDAR 消息格式：`livox` 对应 `CustomMsg`，`pointcloud2` 对应 `PointCloud2` |
 | `lidar_topic` | 字符串 | `/livox/lidar` | LiDAR 输入话题，消息格式须与 `input_type` 一致 |
+| `secondary_lidar_topic` | 字符串 | `/livox/lidar2` | 副雷达带逐点时间的 PointCloud2 |
 | `imu_topic` | 字符串 | `/livox/imu` | IMU 输入话题，消息类型为 `sensor_msgs/msg/Imu` |
 | `imu_acceleration_scale` | 浮点 | `9.81` | 加速度单位换算倍率；输入为 g 时取 `9.81`，为 m/s² 时取 `1.0` |
 | `use_sim_time` | 布尔 | `false` | 是否使用 `/clock` 提供的仿真时间 |
 | `wait_for_start` | 布尔 | `false` | 是否等待 `/localization_start` 的 `data=true` 请求后再接收输入；等待期间丢弃数据 |
-| `reset_mode` | 字符串 | `warm` | `warm` 保留速度、倾角和 IMU 零偏，重设位置与航向；条件不满足时冷启动。`cold` 始终重新初始化 |
+| `reset_mode` | 字符串 | `cold` | `warm` 保留速度、倾角和 IMU 零偏，重设位置与航向；条件不满足时冷启动。`cold` 始终重新初始化 |
 | `coordinated_reset` | 布尔 | `false` | 运行中输入中断后，是否交给后端协调重置；关闭则自行冷启动，统一 bringup 默认开启 |
 
 #### `frontend.launch.py` 附加参数
@@ -161,7 +162,7 @@
 #### 里程计节点 `/zlio`
 
 下表列出直接运行节点时的默认值。通过 launch 启动时，`config_file` 使用所选配置路径，
-`input_type` 默认为 `livox`，`imu_acceleration_scale` 默认为 `9.81`。
+`input_type` 默认为 `pointcloud2`，`imu_acceleration_scale` 默认为 `9.81`。
 
 | 参数 | 类型 / 默认值 | 说明 |
 | --- | --- | --- |
@@ -224,3 +225,12 @@
 | `output_resolution` | `0` 或 `≥0.0001 m`；当前 `0.10 m` | 导出点云的体素分辨率，`0` 关闭导出 | 下游需要更多细节时减小，需要降低点云数据量时增大；设为 `0` 会关闭点云导出，见 [导出实现](../src/preparation.hpp) |
 
 每次调整一组参数，用同一段数据比较匹配连续性、轨迹误差和处理耗时。
+
+
+## Z-LIO 双雷达扩展
+
+`duet.enabled=true`、`duet.fixed_lag=true` 是本分支默认方案。`rotation_xyzw`、`translation` 表示副雷达→主雷达外参；必须用实际标定替换默认单位变换。`rotation_std`、`translation_std` 是保留的 joint 对照模式外参先验。`history_seconds=10`、`maximum_history_points_per_sensor=30000` 限定 joint 模式的局部历史。
+
+统一入口新增 `secondary_lidar_topic`、`point_time_field`、`point_time_scale`、`point_time_absolute`、`world_frame`、`body_frame` 和 `publish_tf` 参数。默认双雷达输入为 PointCloud2，时间为 `offset_time × 1e-9` 相对消息头的秒偏移。默认冷重置；双雷达不保留旧地图做暖重置。固定滑窗模式会发布校正 TF，`publish_tf=false` 不会关闭它所需的校正广播。
+
+算法及不确定度近似见 [15 维说明](../../../docs/fixed-lag.md)。

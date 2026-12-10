@@ -3,7 +3,7 @@
 <package format="3">
   <name>bringup</name>
   <version>0.0.1</version>
-  <description>Z-Localization 前端与后端的统一启动入口。</description>
+  <description>Z-LIO 双雷达前端与 Z-Localization 后端的统一启动入口。</description>
   <maintainer email="zhujunheng2005@gmail.com">mozihe</maintainer>
   <author email="zhujunheng2005@gmail.com">mozihe</author>
   <license>GPL-2.0-only</license>
@@ -25,6 +25,7 @@
   <test_depend>sensor_msgs_py</test_depend>
   <test_depend>std_msgs</test_depend>
   <test_depend>std_srvs</test_depend>
+  <test_depend>tf2_msgs</test_depend>
   <test_depend>python3-yaml</test_depend>
 
 

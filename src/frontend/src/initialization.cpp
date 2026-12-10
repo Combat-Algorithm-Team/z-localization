@@ -195,6 +195,13 @@ State navigationState(const WindowState& state, Time time) {
             state.accel_bias};
 }
 }  // namespace
+
+std::vector<Vec3> projectRawRays(const WindowFrame& frame, const WindowState& bias) {
+    WindowState origin;
+    origin.setZero();
+    return deskewPoints(frame.raw, frame.imus, origin, bias, Pose{});
+}
+
 /// 按配置直接构造导航误差坐标中的对角先验。
 Mat15 initialCovariance(const InitialUncertainty& uncertainty) {
     Mat15 covariance = Mat15::Zero();

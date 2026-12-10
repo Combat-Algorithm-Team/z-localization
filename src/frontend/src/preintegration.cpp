@@ -349,6 +349,14 @@ void ImuPreintegration::applyBiasIncrement(
 }
 }  // namespace
 
+double linearizeImuPair(const WindowState& first, const WindowState& second,
+                        const std::vector<Imu>& samples, const ImuNoise& noise,
+                        Eigen::MatrixXd& information, Eigen::VectorXd& gradient) {
+    ImuPreintegration factor(first.gyro_bias, first.accel_bias, noise);
+    factor.integrate(samples);
+    return factor.linearize(first, second, information, gradient);
+}
+
 struct StartupInertialModel::Impl {
     StartupOptimizationConfig config;
     AccelerationBiasPrior prior;

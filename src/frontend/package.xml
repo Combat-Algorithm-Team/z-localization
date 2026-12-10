@@ -3,7 +3,7 @@
 <package format="3">
   <name>frontend</name>
   <version>0.4.0</version>
-  <description>基于逐点时间和概率平面的激光惯性里程计。</description>
+  <description>Z-LIO 双雷达固定外参 15 维激光惯性里程计与局部滑窗。</description>
   <maintainer email="zhujunheng2005@gmail.com">mozihe</maintainer>
   <author email="zhujunheng2005@gmail.com">mozihe</author>
   <license>GPL-2.0-only</license>
@@ -16,6 +16,7 @@
   <depend>nav_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>std_srvs</depend>
+  <depend>std_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>localization_interfaces</depend>
   <depend>livox_ros_driver2</depend>

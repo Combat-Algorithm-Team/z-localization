@@ -222,8 +222,15 @@ TEST(OdometryInitialization, ExpiredHistoryDeclinesWarmResetWithoutMutation) {
     for (int attempt = 0; attempt < 2; ++attempt) {
         EXPECT_FALSE(odometry.resetWarm());
         EXPECT_EQ(odometry.estimate().state.time, previous.state.time);
-        EXPECT_EQ(difference(odometry.estimate().state, previous.state).norm(), 0);
-        EXPECT_EQ((odometry.estimate().covariance - previous.covariance).norm(), 0);
+        // 拒绝重置须原样保留存储值；q.inverse()*q 的对数含浮点舍入，不能证明存储变化。
+        const Estimate current = odometry.estimate();
+        EXPECT_TRUE((current.state.pose.position.array() == previous.state.pose.position.array()).all());
+        EXPECT_TRUE((current.state.pose.rotation.coeffs().array() ==
+                     previous.state.pose.rotation.coeffs().array()).all());
+        EXPECT_TRUE((current.state.velocity.array() == previous.state.velocity.array()).all());
+        EXPECT_TRUE((current.state.gyro_bias.array() == previous.state.gyro_bias.array()).all());
+        EXPECT_TRUE((current.state.accel_bias.array() == previous.state.accel_bias.array()).all());
+        EXPECT_TRUE((current.covariance.array() == previous.covariance.array()).all());
     }
 }
 }  // namespace

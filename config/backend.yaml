@@ -68,7 +68,7 @@ common:
   maintenance_period: 0.2
 prior_map:
   # 是否加载并冻结不可变先验地图。
-  enabled: true
+  enabled: false
   # 先验地图包目录；相对路径以进程工作目录为基准。
   directory: pcd/rmuc
   # 加载先验地图后的可视化体素边长，单位为米。
@@ -196,7 +196,7 @@ recovery:
   automatic_when_lost: true
 uwb:
   # 是否接入 UWB 位置观测。
-  enabled: true
+  enabled: false
   # 是否信任并使用 UWB 的 Z 方向观测。
   use_z: false
   # 有先验图时是否在线联合估计 UWB 坐标系到 map 的变换。
@@ -327,7 +327,7 @@ graph:
     # 里程计边每米运动附加的平移过程方差。
     translation_variance_per_meter: 0.0002
   # 不需历史回环时保留位姿变量的固定滞后时长，单位为秒；0 使用完整图。
-  fixed_lag_seconds: 30.0
+  fixed_lag_seconds: 0.0
   # 图规范先验的各轴旋转方差，单位为弧度平方。
   prior_rotation_variance: 0.0001
   # 图规范先验的各轴平移方差，单位为米平方。

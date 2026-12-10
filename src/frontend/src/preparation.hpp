@@ -104,7 +104,10 @@ public:
     /// 配置观测外参和测量噪声。
     explicit Preparation(const Config& config)
         : extrinsic_(config.body_from_lidar),
-          noise_(config.map.range_sigma, config.map.angle_sigma_degrees) {}
+          noise_(config.map.range_sigma, config.map.angle_sigma_degrees) {
+        secondary_.rotation = extrinsic_.rotation * config.duet.primary_from_secondary.rotation;
+        secondary_.position = extrinsic_.apply(config.duet.primary_from_secondary.position);
+    }
 
 private:
     /// 获取回波的世界几何，并复用已提交时段的缓存。
@@ -121,7 +124,7 @@ private:
                 throw std::out_of_range("inertial trajectory does not cover the return timestamp");
             pose = context.segment->at(point.time);
         }
-        WorldPoint result{pose.apply(extrinsic_.apply(point.position)), pose.rotation};
+        WorldPoint result{pose.apply((point.sensor ? secondary_ : extrinsic_).apply(point.position)), pose.rotation};
         cache_.remember(point.id, point.time, result.point);
         return result;
     }
@@ -166,7 +169,8 @@ private:
         const auto& point = geometry.points[geometry.first + index].point;
         assert(index >= geometry.first_new);
         const Mat3 rotation = (geometry.reference_inverse *
-                               geometry.rotations[index - geometry.first_new] * extrinsic_.rotation)
+                               geometry.rotations[index - geometry.first_new] *
+                               (point.sensor ? secondary_ : extrinsic_).rotation)
                                   .toRotationMatrix();
         const Mat3 covariance = noise_(point.position);
         return {extrinsic_.apply(geometry.sampled[index].point),
@@ -226,7 +230,7 @@ public:
     void commit(const Pose* correction) { cache_.commit(correction); }
 
 private:
-    Pose extrinsic_;
+    Pose extrinsic_, secondary_;
     RayMeasurementCovariance noise_;
     GeometryCache cache_;
     double output_resolution_ = 0;

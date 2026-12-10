@@ -25,6 +25,10 @@ def test_overrides_reach_correct_package_without_starting_processes(mode):
         'imu_acceleration_scale': '1.0', 'use_sim_time': 'true', 'wait_for_start': 'true',
         'reset_mode': 'cold', 'mode': mode, 'prior_map': '/tmp/map', 'rviz': 'false',
         'coordinated_reset': 'false',
+        'secondary_lidar_topic': '/test/lidar2',
+        'point_time_field': 't', 'point_time_scale': '0.000001',
+        'point_time_absolute': 'true', 'world_frame': 'odom',
+        'body_frame': 'imu', 'publish_tf': 'false',
     }
     context.launch_configurations.update(overrides)
     for action in description.entities:
@@ -42,7 +46,9 @@ def test_overrides_reach_correct_package_without_starting_processes(mode):
                for name, value in children[1].launch_arguments}
     assert frontend == {
         'config': overrides['frontend_config'],
-        **{key: overrides[key] for key in ('input_type', 'lidar_topic', 'imu_topic',
+        **{key: overrides[key] for key in ('input_type', 'lidar_topic', 'secondary_lidar_topic',
+                                         'point_time_field', 'point_time_scale', 'point_time_absolute',
+                                         'world_frame', 'body_frame', 'publish_tf', 'imu_topic',
                                          'imu_acceleration_scale', 'use_sim_time',
                                          'wait_for_start', 'reset_mode', 'coordinated_reset')},
     }
