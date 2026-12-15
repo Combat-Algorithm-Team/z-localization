@@ -15,6 +15,7 @@ ros2 launch bringup bringup.launch.py dual_profile:=adaptive use_uwb:=false \
   imu_topic:=/livox/imu
 ```
 
+- 自车过滤以 `base_link` 为中心，`x² + y² ≤ 0.30² m²` 的点在任意高度均被剔除。PointCloud2 与 Livox CustomMsg 共用此规则。主雷达用 `base_from_primary`，副雷达再组合 `duet` 外参。保留有效点的原始坐标及扫描时间边界，传感器量程限制独立生效。未配置机械外参的旧配置会告警并跳过这层过滤；要求车体输出时缺少外参会拒绝启动。
 - 默认关闭 UWB。无先验 Adaptive 始终发布单位 `map → odom`，本地里程计和 TF 都是 `odom → base_link`。激光后验同戳输出 `/frontend/cloud_body` 与 `/frontend/cloud_odom`，子图及后端使用同一转轴中心。滤波仍在主 IMU 上进行。
 - 改为 `use_uwb:=true` 后，本地运动和建图继续。通过运动可观性、留出段以及远端误差检查后，才会提供场地系定位。连续冲突暂停全局更新。场地就绪还需必访区和冻结图验证，查看 `/backend_node/adaptive_state`。
 - 此档默认加载 [固定支架候选外参](config/lio_tmnt.yaml) 及 [无图配置](config/backend_rm_adaptive.yaml)。实际运行前核对刚性连接、车头方向、高度、时间戳及测量点。通用 `lio.yaml` 的车体位移仅供合成测试。详见[坐标与运行说明](src/backend/docs/adaptive.md)。

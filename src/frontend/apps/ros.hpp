@@ -6,6 +6,7 @@
 
 #include <builtin_interfaces/msg/time.hpp>
 #include <cstddef>
+#include <limits>
 #include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/header.hpp>
@@ -39,13 +40,41 @@ struct BaseOutput {
     void convert(nav_msgs::msg::Odometry& output, const Pose& world_from_imu) const;
 };
 
+/// 每路雷达初始化一次。只保存 T_base_sensor 的前两行，解码时直接判断 XY 圆域。
+struct LidarSource {
+    static constexpr double radius = 0.30f;  // 包含 FLOAT32 表示的 0.30 m 边界。
+    std::uint8_t sensor = 0;
+    bool masked = false;
+    Eigen::Matrix<double, 2, 3> xy = Eigen::Matrix<double, 2, 3>::Zero();
+    Eigen::Vector2d offset = Eigen::Vector2d::Zero();
+
+    void configure(const Pose& base_from_sensor) {
+        xy = base_from_sensor.rotation.toRotationMatrix().topRows<2>();
+        offset = base_from_sensor.position.head<2>();
+        masked = true;
+    }
+
+    bool contains(const Vec3& p) const {
+        const double x = xy(0, 0) * p.x() + xy(0, 1) * p.y() + xy(0, 2) * p.z() + offset.x();
+        const double y = xy(1, 0) * p.x() + xy(1, 1) * p.y() + xy(1, 2) * p.z() + offset.y();
+        return x * x + y * y <= radius * radius;
+    }
+
+    Point decode(Vec3 p, Time time) const {
+        // 保留包首尾时间，Input::addScan 在估计前丢弃无效回波。
+        if (masked && contains(p))
+            p.setConstant(std::numeric_limits<double>::quiet_NaN());
+        return {p, time, 0, sensor};
+    }
+};
+
 /// 按明确字段格式解码 PointCloud2 回波。
 class PointCloudDecoder {
 public:
     /// 设置时间字段、单位和容量。
     explicit PointCloudDecoder(PointCloudFormat format);
     /// 将点云消息转换为具有获取时间的原始回波。
-    Scan decode(const sensor_msgs::msg::PointCloud2& cloud) const;
+    Scan decode(const sensor_msgs::msg::PointCloud2& cloud, const LidarSource& source = {}) const;
 
 private:
     PointCloudFormat format_;

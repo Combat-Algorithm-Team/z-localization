@@ -86,8 +86,20 @@ void OdometryNode::loadParameters() {
         throw std::invalid_argument("Adaptive requires body_frame=base_link");
     const bool output_base = frames_.body == "base_link" &&
                              (profile == "adaptive" || profile == "race");
-    Pose base_from_primary;
-    config_ = loadConfig(path, output_base ? &base_from_primary : nullptr);
+    std::optional<Pose> base_from_primary;
+    config_ = loadConfig(path, base_from_primary);
+    sources_[1].sensor = 1;
+    if (base_from_primary) {
+        const auto& bp = *base_from_primary;
+        const auto& ps = config_.duet.primary_from_secondary;
+        sources_[0].configure(bp);
+        sources_[1].configure({bp.rotation * ps.rotation, bp.apply(ps.position)});
+        RCLCPP_INFO(get_logger(), "base_link XY self filter: radius %.2f m, all heights", LidarSource::radius);
+    } else if (output_base) {
+        throw std::invalid_argument("base_link output requires base_from_primary");
+    } else {
+        RCLCPP_WARN(get_logger(), "No base_from_primary: base_link XY self filter disabled");
+    }
     if (profile == "race") config_.duet.profile = DualProfile::Race;
     else if (profile == "adaptive") config_.duet.profile = DualProfile::Adaptive;
     else if (profile == "mapping") config_.duet.profile = DualProfile::Mapping;
@@ -98,7 +110,7 @@ void OdometryNode::loadParameters() {
     if (output_base) {
         if (frames_.world == frames_.body)
             throw std::invalid_argument("world_frame must differ from base_link");
-        base_output_.emplace().configure(config_.body_from_lidar, base_from_primary);
+        base_output_.emplace().configure(config_.body_from_lidar, *base_from_primary);
         RCLCPP_INFO(get_logger(), "Navigation output: %s -> base_link (fixed mount)", frames_.world.c_str());
     }
     lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/livox/lidar");
@@ -327,9 +339,8 @@ void OdometryNode::onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message
     if (!input)
         return;
     try {
-        auto points=decoder_->decode(*message);
+        auto points = decoder_->decode(*message, sources_.at(sensor));
         if (sensor && config_.duet.adaptive() && points.empty()) return;
-        for(auto& p:points) p.sensor=sensor;
         queue_->push(std::move(points));
     } catch (const std::exception& error) {
         if (sensor && config_.duet.adaptive()) {
@@ -356,10 +367,11 @@ void OdometryNode::onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr mes
                                            : messageTime(message->header.stamp);
         Scan scan;
         scan.reserve(message->points.size());
+        const auto& source = sources_.at(sensor);
         for (const auto& point : message->points) {
             if ((point.tag & 0x30) != 0 && (point.tag & 0x30) != 0x10)
                 continue;
-            scan.push_back({Vec3(point.x, point.y, point.z), begin + point.offset_time, 0, sensor});
+            scan.push_back(source.decode({point.x, point.y, point.z}, begin + point.offset_time));
         }
         if (sensor && config_.duet.adaptive() && scan.empty()) return;
         queue_->push(std::move(scan));

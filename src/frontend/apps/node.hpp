@@ -6,6 +6,7 @@
 
 #include <tf2_ros/transform_broadcaster.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -130,6 +131,7 @@ private:
     std::unique_ptr<InputQueue> queue_;
     std::unique_ptr<PointCloudDecoder> decoder_;
     OutputFrames frames_;
+    std::array<LidarSource, 2> sources_{};
     std::optional<BaseOutput> base_output_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr body_cloud_, odom_cloud_;
     nav_msgs::msg::Odometry outputOdometry(const Estimate&, const Vec3&) const;

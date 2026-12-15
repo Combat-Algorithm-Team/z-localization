@@ -247,7 +247,8 @@ Time acquisitionTime(Time base, double offset_seconds) {
 
 /// 解码浮点坐标及指定类型的逐点时间。
 template <class TimeValue>
-Scan decodeFloatCloud(const Cloud& cloud, const CloudFields& fields, Time base, double time_scale) {
+Scan decodeFloatCloud(const Cloud& cloud, const CloudFields& fields, Time base, double time_scale,
+                      const LidarSource& source) {
     Scan output;
     output.reserve(static_cast<std::size_t>(cloud.width) * cloud.height);
     for (std::size_t row = 0; row < cloud.height; ++row)
@@ -255,17 +256,16 @@ Scan decodeFloatCloud(const Cloud& cloud, const CloudFields& fields, Time base, 
             const auto* data = cloud.data.data() + row * cloud.row_step + column * cloud.point_step;
             const Time acquired =
                 acquisitionTime(base, readValue<TimeValue>(data, *fields.time) * time_scale);
-            output.push_back(
-                {Vec3(readValue<float>(data, *fields.x), readValue<float>(data, *fields.y),
-                      readValue<float>(data, *fields.z)),
-                 acquired, 0});
+            output.push_back(source.decode(
+                {readValue<float>(data, *fields.x), readValue<float>(data, *fields.y),
+                 readValue<float>(data, *fields.z)}, acquired));
         }
     return output;
 }
 }  // namespace
 
 /// 校验点云布局并选择对应的解码路径。
-Scan PointCloudDecoder::decode(const Cloud& cloud) const {
+Scan PointCloudDecoder::decode(const Cloud& cloud, const LidarSource& source) const {
     validateCloud(cloud);
     const auto count = static_cast<std::size_t>(cloud.width) * cloud.height;
     if (count > format_.maximum_points)
@@ -284,9 +284,9 @@ Scan PointCloudDecoder::decode(const Cloud& cloud) const {
     if (fields.x->datatype == Field::FLOAT32 && fields.y->datatype == Field::FLOAT32 &&
         fields.z->datatype == Field::FLOAT32) {
         if (fields.time->datatype == Field::UINT32)
-            return decodeFloatCloud<std::uint32_t>(cloud, fields, base, format_.time_scale);
+            return decodeFloatCloud<std::uint32_t>(cloud, fields, base, format_.time_scale, source);
         if (fields.time->datatype == Field::FLOAT64)
-            return decodeFloatCloud<double>(cloud, fields, base, format_.time_scale);
+            return decodeFloatCloud<double>(cloud, fields, base, format_.time_scale, source);
     }
     Scan output;
     output.reserve(count);
@@ -295,8 +295,7 @@ Scan PointCloudDecoder::decode(const Cloud& cloud) const {
             const auto* data = cloud.data.data() + row * cloud.row_step + column * cloud.point_step;
             const auto value = [&](const Field* field) { return readField(data, field); };
             const Time acquired = acquisitionTime(base, value(fields.time) * format_.time_scale);
-            output.push_back(
-                {Vec3(value(fields.x), value(fields.y), value(fields.z)), acquired, 0});
+            output.push_back(source.decode({value(fields.x), value(fields.y), value(fields.z)}, acquired));
         }
     }
     return output;

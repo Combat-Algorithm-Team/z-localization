@@ -383,15 +383,25 @@ void validateMap(const MapConfig& map) {
 
 /// 加载并规范化 YAML 算法配置。
 Config loadConfig(const std::string& path, Pose* base_from_primary) {
+    std::optional<Pose> mount;
+    auto config = loadConfig(path, mount);
+    if (base_from_primary) {
+        if (!mount) throw std::invalid_argument("missing base_from_primary");
+        *base_from_primary = *mount;
+    }
+    return config;
+}
+
+Config loadConfig(const std::string& path, std::optional<Pose>& base_from_primary) {
     try {
         const auto root = YAML::LoadFile(path);
         checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window", "duet", "base_from_primary"});
         require(root, "sensor", "sensor");
         Config config;
         readSensor(root["sensor"], config);
-        // 输出层独立读取机械外参，不存入滤波器 Config。
-        if (base_from_primary) {
-            require(root, "base_from_primary", "base_from_primary");
+        base_from_primary.reset();
+        if (root["base_from_primary"]) {
+            base_from_primary.emplace();
             const auto b = root["base_from_primary"];
             checkKeys(b, {"translation", "rotation_xyzw"});
             require(b, "translation", "base_from_primary.translation");

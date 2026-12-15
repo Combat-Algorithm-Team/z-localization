@@ -12,6 +12,39 @@
 
 namespace zlio::ros {
 namespace {
+TEST(SelfMask, IncludesFloatBoundaryAtAnyHeightAndPreservesWatermarks) {
+    LidarSource source;
+    source.configure({});
+    Scan scan{{{.30f, 0., 20.}, 11}, {{.22, .22, 0.}, 12}, {{.301, 0., -10.}, 13},
+              {{0., -.3, -5.}, 14}, {{.18, .24, 0.}, 15}, {{0., 0., 100.}, 16}};
+    for (auto& p : scan) p = source.decode(p.position, p.time);
+    ASSERT_EQ(scan.size(), 6U);
+    for (auto index : {0, 3, 4, 5}) EXPECT_FALSE(scan[index].position.allFinite());
+    EXPECT_EQ(scan[1].position, Vec3(.22, .22, 0.));
+    EXPECT_EQ(scan[2].position, Vec3(.301, 0., -10.));
+    EXPECT_EQ(scan.front().time, 11);
+    EXPECT_EQ(scan.back().time, 16);
+}
+
+TEST(SelfMask, UsesEachLidarMountBeforeRangeFiltering) {
+    const Pose bp{Eigen::Quaterniond(Eigen::AngleAxisd(-.52, Vec3::UnitX())), {.025, .154, .2187}};
+    const Pose ps{Eigen::Quaterniond(Eigen::AngleAxisd(1.04, Vec3::UnitX())), {0., -.267, -.154}};
+    LidarSource primary, secondary;
+    primary.configure(bp);
+    secondary.sensor = 1;
+    secondary.configure({bp.rotation * ps.rotation, bp.apply(ps.position)});
+    const Vec3 inside = bp.inverseApply({.1, .2, 7.});
+    const Vec3 outside = bp.inverseApply({.1, -.3, -4.});
+    Scan scan{{inside, 1}, {ps.inverseApply(inside), 2, 0, 1}, {outside, 3},
+              {ps.inverseApply(outside), 4, 0, 1}};
+    for (auto& p : scan) p = (p.sensor ? secondary : primary).decode(p.position, p.time);
+    EXPECT_FALSE(scan[0].position.allFinite());
+    EXPECT_FALSE(scan[1].position.allFinite());
+    EXPECT_EQ(scan[2].position, outside);
+    EXPECT_EQ(scan[3].position, ps.inverseApply(outside));
+    EXPECT_EQ(scan[1].sensor, 1);
+}
+
 TEST(BaseOutput, GravityAlignedOriginAndRigidCloudAreConsistent) {
     BaseOutput output;
     const Pose ip{Eigen::Quaterniond(Eigen::AngleAxisd(.2, Vec3::UnitX())), {.02, .03, .04}};

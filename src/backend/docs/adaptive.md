@@ -21,7 +21,7 @@ ros2 launch bringup bringup.launch.py dual_profile:=adaptive use_uwb:=false \
 
 用 `T_AB` 表示把 B 系的点变到 A 系，I 为主 IMU，P 为主雷达，B 为车体，W 为 LIO 内部重力系，O 为对外 odom。以下变换均在 [ROS 输出适配器](../../frontend/apps/ros.cpp) 中执行。
 
-1. `sensor.body_from_lidar = T_IP`、`duet = T_PS` 仍提供去畸变和滤波所需的两套雷达外参。顶层 `base_from_primary = T_BP` 只供输出侧读取，四元数顺序 xyzw，平移单位 m。合成一次 `T_IB = T_IP · inverse(T_BP)`。滤波、重力估计、滑窗和局部匹配继续使用 IMU。
+1. `sensor.body_from_lidar = T_IP`、`duet = T_PS` 仍提供去畸变和滤波所需的两套雷达外参。顶层 `base_from_primary = T_BP` 供输入自车过滤和车体输出使用，四元数顺序 xyzw，平移单位 m。输入端启动时缓存 `T_BP`、`T_BP · T_PS` 前两行，解码时按 `x²+y² ≤ 0.30²` 剔除所有高度的自车回波，保留扫描时间边界。输出端合成一次 `T_IB = T_IP · inverse(T_BP)`。滤波、重力估计、滑窗和局部匹配继续使用 IMU。
 2. 以首个可信状态 P0 计算转轴起点和车头水平方向。`T_OW` 仅平移起点、绕重力竖直轴消去初始 yaw。坡上开机仍保留 roll 和 pitch。对外位姿 `T_OB(t) = T_OW · T_WI(t) · T_IB`。原地旋转时转轴中心应保持静止，线速度使用 `R_BI · (v_I + ω_I × t_IB)`，角速度和两组 6×6 协方差同步变换。
 3. 后验去畸变点按 `p_B = inverse(T_IB) · p_I`，世界点按 `p_O = T_OB(t) · p_B`。每组点使用自身参考时刻的后验，退出滑窗子图和冻结后新点云也经过同一输出接口。后端 `common.body` 固定为单位变换，避免第二次补偿。
 

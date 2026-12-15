@@ -76,6 +76,10 @@ def room_cloud():
         for j in range(-20, 21):
             u, v = .1 * i, .1 * j
             points.extend(((4., u, v), (u, 4., v), (u, v, -2.)))
+    if ADAPTIVE:
+        # Synthetic T_base_primary translates by (.15, .10, .20). These high/low
+        # returns lie on the pivot and must not reach either cloud or the map.
+        points.extend([(-.15, -.1, 8.), (-.15, -.1, -8.)])
     if USE_CUSTOM:
         raw = [CustomPoint(x=x, y=y, z=z, offset_time=(i+1)*100_000_000//len(points))
                for i, (x, y, z) in enumerate(points)]
@@ -177,6 +181,12 @@ class TestDualPipeline(unittest.TestCase):
 
     def check_room(self, cloud):
         self.assertGreater(cloud.width, 0)
+        # Static room: neither the floor below the pivot nor the injected
+        # vertical returns can survive. Allow small deskew/voxel errors.
+        for i in range(cloud.width):
+            x, y, z = xyz(cloud, i)
+            self.assertLess(abs(z), 3.)
+            self.assertGreater(math.hypot(x, y), .28)
         for i in range(0, cloud.width, max(1, cloud.width // 20)):
             x, y, z = xyz(cloud, i)
             self.assertLess(min(abs(x - 4.15), abs(y - 4.10), abs(z + 1.80)), .03)

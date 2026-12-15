@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 
 #include "zlio/types.hpp"
@@ -232,6 +233,8 @@ struct Config {
 
 /// 从 YAML 读取并规范化算法配置。
 Config loadConfig(const std::string& path, Pose* base_from_primary = nullptr);
+/// 读取可选的机械外参以供输入、输出适配器使用，不改变滤波器坐标系。
+Config loadConfig(const std::string& path, std::optional<Pose>& base_from_primary);
 /// 校验参数数值、资源上限和外参。
 void validateConfig(const Config& config);
 /// 校验配置并归一化外参四元数。
