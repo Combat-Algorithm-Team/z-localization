@@ -64,7 +64,9 @@ void Publisher::publishVisualizationImpl(const VisualizationSnapshot& visualizat
     if (!path_output && !loop_output && !debug_output) {
         return;
     }
-    const std::vector<Keyframe> keyframes = trajectory_.snapshot();
+    const auto snapshot = controller_->mapSnapshot(/*trajectory_only=*/true);
+    if (!snapshot || snapshot->epoch != controller_->activeEpoch()) return;
+    const auto& keyframes = snapshot->frames;
     // 轨迹和 TF 必须使用同一观测时间轴；回放时节点时钟可能仍是系统时间。
     // 空轨迹以零时刻清空显示，不引入与观测无关的时间戳。
     const builtin_interfaces::msg::Time stamp = keyframes.empty()
@@ -75,7 +77,8 @@ void Publisher::publishVisualizationImpl(const VisualizationSnapshot& visualizat
         nav_msgs::msg::Path optimized_path;
         // 将原始 odom 轨迹整体对齐到同一快照的 map 系，保留其相对几何形状。
         Eigen::Matrix4d map_from_odom = Eigen::Matrix4d::Identity();
-        if (!keyframes.empty()) {
+        if (!keyframes.empty() && (!parameters_.runtime.adaptive.enabled ||
+                                   parameters_.runtime.adaptive.startup_uwb)) {
             const Keyframe& latest = keyframes.back();
             map_from_odom = latest.optimized_pose * latest.odom_pose.inverse();
         }
@@ -108,11 +111,13 @@ void Publisher::publishVisualizationImpl(const VisualizationSnapshot& visualizat
     if (visualization.include_debug_clouds && aligned_source_pub_ &&
         visualization.debug_aligned_source) {
         aligned_source_pub_->publish(
-            toRosCloud(*visualization.debug_aligned_source, parameters_.input.map_frame, stamp));
+            toRosCloud(*transformCloud(*visualization.debug_aligned_source, snapshot->field_from_graph),
+                       parameters_.input.map_frame, stamp));
     }
     if (visualization.include_debug_clouds && target_pub_ && visualization.debug_target) {
         target_pub_->publish(
-            toRosCloud(*visualization.debug_target, parameters_.input.map_frame, stamp));
+            toRosCloud(*transformCloud(*visualization.debug_target, snapshot->field_from_graph),
+                       parameters_.input.map_frame, stamp));
     }
 }
 
@@ -130,7 +135,11 @@ void Publisher::publishRuntimeMap() {
     if (!runtime_map_pub_ || trajectory_.empty()) {
         return;
     }
-    const Cloud::Ptr map = trajectory_.buildOptimizedMap(parameters_.maps.runtime_voxel);
+    const auto snapshot = controller_->mapSnapshot(/*trajectory_only=*/false);
+    if (!snapshot || snapshot->frames.empty()) return;
+    const Cloud::Ptr map = KeyframeMap::buildOptimizedMapFromSnapshot(
+        snapshot->frames, parameters_.maps.runtime_voxel);
+    if (snapshot->epoch != controller_->activeEpoch() || !controller_->fieldFromGraph()) return;
     runtime_map_pub_->publish(
         toRosCloud(*map, parameters_.input.map_frame, timeToMsg(node_.now())));
 }

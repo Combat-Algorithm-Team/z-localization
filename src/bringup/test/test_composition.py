@@ -21,6 +21,7 @@ def test_overrides_reach_correct_package_without_starting_processes(mode):
     context = LaunchContext()
     overrides = {
         'frontend_config': '/tmp/frontend.yaml', 'backend_config': '/tmp/backend.yaml',
+        'dual_profile': 'race' if mode == 'localization' else 'mapping',
         'input_type': 'pointcloud2', 'lidar_topic': '/test/lidar', 'imu_topic': '/test/imu',
         'imu_acceleration_scale': '1.0', 'use_sim_time': 'true', 'wait_for_start': 'true',
         'reset_mode': 'cold', 'mode': mode, 'prior_map': '/tmp/map', 'rviz': 'false',
@@ -46,15 +47,16 @@ def test_overrides_reach_correct_package_without_starting_processes(mode):
                for name, value in children[1].launch_arguments}
     assert frontend == {
         'config': overrides['frontend_config'],
-        **{key: overrides[key] for key in ('input_type', 'lidar_topic', 'secondary_lidar_topic',
+        'secondary_timeout': '0.25', 'secondary_recovery_packets': '3',
+        **{key: overrides[key] for key in ('dual_profile', 'input_type', 'lidar_topic', 'secondary_lidar_topic',
                                          'point_time_field', 'point_time_scale', 'point_time_absolute',
                                          'world_frame', 'body_frame', 'publish_tf', 'imu_topic',
                                          'imu_acceleration_scale', 'use_sim_time',
                                          'wait_for_start', 'reset_mode', 'coordinated_reset')},
     }
-    assert backend == {'config_file': overrides['backend_config'],
+    assert backend == {'config_file': overrides['backend_config'], 'use_uwb': 'false',
                        **{key: overrides[key]
-                          for key in ('use_sim_time', 'mode', 'prior_map', 'rviz')}}
+                          for key in ('use_sim_time', 'mode', 'prior_map', 'rviz', 'dual_profile')}}
     # 解析子 launch 的声明，保证组合入口传递的参数仍被目标包接受。
     for child, passed in zip(children, (frontend, backend)):
         child_description = child.launch_description_source.get_launch_description(context)
@@ -88,3 +90,26 @@ def test_livox_driver_is_optional_without_starting_processes(value, enabled):
         nodes[0].node_package)) == 'livox_ros_driver2'
     assert perform_substitutions(context, normalize_to_list_of_substitutions(
         nodes[0].node_executable)) == 'livox_ros_driver2_node'
+
+
+@pytest.mark.parametrize('prior, expected', [('', 'adaptive'), ("/tmp/a'''b", 'race')])
+def test_adaptive_frontend_profile_does_not_evaluate_paths(prior, expected):
+    context = LaunchContext()
+    context.launch_configurations.update(dual_profile='adaptive', prior_map=prior)
+    assert bringup.FrontendProfile().perform(context) == expected
+    assert bringup.FrontendBody().perform(context) == "base_link"
+
+
+@pytest.mark.parametrize('profile, frontend, backend', [
+    ('legacy', 'lio.yaml', 'backend.yaml'),
+    ('adaptive', 'lio_tmnt.yaml', 'backend_rm_adaptive.yaml'),
+])
+def test_default_configs_follow_profile(profile, frontend, backend):
+    context = LaunchContext()
+    context.launch_configurations.update(dual_profile=profile)
+    for action in bringup.generate_launch_description().entities:
+        if isinstance(action, DeclareLaunchArgument):
+            action.execute(context)
+    for name, expected in [('frontend_config', frontend), ('backend_config', backend)]:
+        path = Path(context.launch_configurations[name])
+        assert path.name == expected and path.is_file()

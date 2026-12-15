@@ -9,10 +9,66 @@
 #include "backend/localization.hpp"
 
 namespace backend {
+// The optimizer, its priors and its caches always share one internal gauge.
+// Correct the entire public snapshot once; no UWB factor or feedback to LIO.
+void Localization::projectField(LocalizationProjection& out, const FieldAlignment& field,
+                                const Eigen::Matrix4d& raw, const PoseCovariance6d& covariance,
+                                bool valid) const {
+    if (!config_.adaptive.enabled || !out.valid) return;
+    if (!config_.adaptive.startup_uwb) {
+        out.T_map_odom.setIdentity();
+        out.T_map_sensor = raw;
+        out.pose_covariance = covariance;
+        out.pose_covariance_valid = valid;
+        return;
+    }
+    if (!field.transform || field.suspect) {
+        out.valid = out.pose_trusted = out.should_publish_tf = out.global_pose_available = false;
+        out.status = field.suspect ? LocalizationStatus::Suspect : LocalizationStatus::Initializing;
+        return;
+    }
+    out.reason = "field aligned, " + out.reason;
+    const auto& a = *field.transform;
+    out.T_map_odom = (a * out.T_map_odom).eval();
+    out.T_map_sensor = (a * out.T_map_sensor).eval();
+    if (out.pose_covariance_valid) {
+        out.pose_covariance = rotatePoseCovariance(out.pose_covariance, a.topLeftCorner<3, 3>());
+        // Independent alignment approximation about the inlier centroid. Include
+        // the yaw-induced XY covariance and its correlation with heading.
+        const Eigen::Vector2d d = out.T_map_sensor.block<2, 1>(0, 3) - field.center;
+        Eigen::Matrix<double, 6, 1> j;
+        j << -d.y(), d.x(), 0., 0., 0., 1.;
+        out.pose_covariance.diagonal().head<2>().array() += field.center_variance;
+        out.pose_covariance += field.yaw_variance * j * j.transpose();
+    }
+}
+
+std::optional<Eigen::Matrix4d> Localization::fieldFromGraph() const {
+    const auto view = std::atomic_load(&output_view_);
+    if (view->field.suspect) return std::nullopt;
+    return view->field.transform;
+}
+
+std::optional<Localization::MapSnapshot> Localization::mapSnapshot(bool trajectory_only) const {
+    MapSnapshot snapshot;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!field_.transform || field_.suspect) return std::nullopt;
+        const auto& map = !trajectory_only && adaptiveRace() ? prior_map_ : trajectory_;
+        snapshot = {map.snapshot(), *field_.transform, active_epoch_};
+    }
+    for (auto& k : snapshot.frames)
+        k.optimized_pose = (snapshot.field_from_graph * k.optimized_pose).eval();
+    return snapshot;
+}
+
 /// 在输出提交边界投影同步帧并刷新可信缓存。
 LocalizationProjection Localization::project(const FrontendFrame& frame, const Timestamp& stamp) {
-    return withOutputCommit(
-        [&] { return poses_.project(frame, stamp, state_.snapshot(), active_epoch_); });
+    return withOutputCommit([&] {
+        auto out = poses_.project(frame, stamp, state_.snapshot(), active_epoch_);
+        projectField(out, field_, frame.odom_pose, frame.pose_covariance, frame.pose_covariance_valid);
+        return out;
+    });
 }
 /// 从不可变输出视图投影高频前端位姿及协方差。
 LocalizationProjection Localization::projectForOutput(const Eigen::Matrix4d& pose,
@@ -20,8 +76,10 @@ LocalizationProjection Localization::projectForOutput(const Eigen::Matrix4d& pos
                                                       bool valid, double timestamp,
                                                       std::uint64_t epoch) const {
     const auto view = std::atomic_load_explicit(&output_view_, std::memory_order_acquire);
-    return view->poses.projectForOutput(pose, covariance, valid, timestamp, epoch, view->state,
-                                        view->epoch);
+    auto out = view->poses.projectForOutput(pose, covariance, valid, timestamp, epoch, view->state,
+                                            view->epoch);
+    projectField(out, view->field, pose, covariance, valid);
+    return out;
 }
 
 /// 在锁内安装状态、位姿和诊断原因一致的不可变输出视图。
@@ -37,7 +95,7 @@ void Localization::publishOutputViewLocked() {
          previous->state.estimator_failures.last_reason != state.estimator_failures.last_reason))
         poses_.advanceRevision();
     auto view = std::make_shared<const OutputView>(
-        OutputView{poses_, state, active_epoch_, odometry_connected_});
+        OutputView{poses_, state, active_epoch_, odometry_connected_, field_});
     std::atomic_store_explicit(&output_view_, std::move(view), std::memory_order_release);
 }
 
@@ -52,7 +110,19 @@ bool Localization::projectionIsCurrent(const LocalizationProjection& projection)
 /// 返回同一提交版本下的定位状态、前端代次和位姿版本。
 LocalizationSnapshot Localization::snapshot() const {
     const auto view = std::atomic_load_explicit(&output_view_, std::memory_order_acquire);
-    return {view->state, view->epoch, view->poses.revision()};
+    auto state = view->state;
+    if (config_.adaptive.startup_uwb && LocalizationStateMachine::poseTrusted(state.status)) {
+        if (!view->field.transform) {
+            state.status = LocalizationStatus::Initializing;
+            state.reason = "local mapping, waiting for observable UWB startup alignment";
+        } else if (view->field.suspect) {
+            state.status = LocalizationStatus::Suspect;
+            state.reason = "field alignment conflict, global output suspended";
+        } else {
+            state.reason = "field aligned, " + state.reason;
+        }
+    }
+    return {state, view->epoch, view->poses.revision()};
 }
 
 /// 从不可变输出视图读取当前定位状态。

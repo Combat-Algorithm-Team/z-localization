@@ -2,7 +2,7 @@ find_package(ament_cmake_gtest REQUIRED)
 find_package(ament_cmake_pytest REQUIRED)
 find_package(launch_testing_ament_cmake REQUIRED)
 
-ament_add_gtest(backend_fusion_test unit/fusion_test.cpp)
+ament_add_gtest(backend_fusion_test unit/fusion_test.cpp unit/startup_alignment_test.cpp)
 ament_add_gtest(backend_measurement_test unit/measurement_test.cpp)
 ament_add_gtest(backend_lifecycle_test unit/lifecycle_test.cpp unit/frontend_session_test.cpp
     ../apps/frontend_session.cpp)
@@ -41,6 +41,8 @@ set_tests_properties(backend_graph_test backend_storage_test backend_innovation_
 set_tests_properties(backend_cleanup_test PROPERTIES LABELS "geometry;tools")
 ament_add_pytest_test(backend_tools_test tools/test_map_tools.py TIMEOUT 90
     ENV "BACKEND_BINARY_DIR=$<TARGET_FILE_DIR:clean_map_bundle>")
+ament_add_pytest_test(backend_offline_test tools/test_offline.py TIMEOUT 90
+    ENV "ZLIO_VISIBILITY=$<TARGET_FILE:zlio_visibility>" "BACKEND_BINARY_DIR=$<TARGET_FILE_DIR:clean_map_bundle>")
 ament_add_pytest_test(backend_launch_config_test ros/test_launch_config.py TIMEOUT 30)
 set_tests_properties(backend_tools_test PROPERTIES LABELS "tools;integration")
 set_tests_properties(backend_launch_config_test PROPERTIES LABELS "unit")
@@ -48,6 +50,11 @@ add_launch_test(ros/test_calibration_launch.py TARGET backend_calibration_launch
     TIMEOUT 60 LABELS "ros")
 add_launch_test(ros/test_map_service.py TARGET backend_map_service_test TIMEOUT 90
     ARGS "node:=$<TARGET_FILE:backend_node>" LABELS "ros")
+
+foreach(enabled true false)
+    add_launch_test(ros/test_startup_uwb.py TARGET backend_startup_uwb_${enabled} TIMEOUT 75
+        ARGS "enabled:=${enabled}" LABELS "ros;integration")
+endforeach()
 
 # 大数据验收需显式启用，指定数据文件缺失时配置失败。
 ament_add_pytest_test(backend_evaluation_metrics_test evaluation/test_metrics.py TIMEOUT 30)

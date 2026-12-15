@@ -67,7 +67,7 @@ OdometryNode::~OdometryNode() {
 OdometryNode::PreparedInput OdometryNode::prepareInput() const {
     PreparedInput prepared;
     prepared.odometry = std::make_unique<Odometry>(config_, input_limits_);
-    prepared.odometry->setOutputResolution(config_.duet.fixed_lag ? 0. : output_resolution_);
+    prepared.odometry->setOutputResolution(config_.duet.smooth() && !config_.duet.adaptive() ? 0. : output_resolution_);
     prepared.predictor = std::make_unique<OutputPredictor>(
         Vec3(0, 0, -config_.gravity), config_.noise, input_limits_.imu_history);
     prepared.queue =
@@ -80,9 +80,27 @@ void OdometryNode::loadParameters() {
     const auto path = declare_parameter<std::string>("config_file", "");
     if (path.empty())
         throw std::invalid_argument("config_file is required");
-    config_ = loadConfig(path);
+    const auto profile = declare_parameter<std::string>("dual_profile", "legacy");
+    frames_.body = declare_parameter<std::string>("body_frame", profile == "adaptive" ? "base_link" : "imu");
+    if (profile == "adaptive" && frames_.body != "base_link")
+        throw std::invalid_argument("Adaptive requires body_frame=base_link");
+    const bool output_base = frames_.body == "base_link" &&
+                             (profile == "adaptive" || profile == "race");
+    Pose base_from_primary;
+    config_ = loadConfig(path, output_base ? &base_from_primary : nullptr);
+    if (profile == "race") config_.duet.profile = DualProfile::Race;
+    else if (profile == "adaptive") config_.duet.profile = DualProfile::Adaptive;
+    else if (profile == "mapping") config_.duet.profile = DualProfile::Mapping;
+    else if (profile != "legacy") throw std::invalid_argument("unknown dual_profile: " + profile);
+    RCLCPP_INFO(get_logger(), "dual_profile=%s, state=%d, local_smoother=%d", profile.c_str(),
+                config_.duet.joint() ? 21 : 15, static_cast<int>(config_.duet.smooth()));
     frames_.world = declare_parameter<std::string>("world_frame", "odom");
-    frames_.body = declare_parameter<std::string>("body_frame", "imu");
+    if (output_base) {
+        if (frames_.world == frames_.body)
+            throw std::invalid_argument("world_frame must differ from base_link");
+        base_output_.emplace().configure(config_.body_from_lidar, base_from_primary);
+        RCLCPP_INFO(get_logger(), "Navigation output: %s -> base_link (fixed mount)", frames_.world.c_str());
+    }
     lidar_topic_ = declare_parameter<std::string>("lidar_topic", "/livox/lidar");
     secondary_topic_ = declare_parameter<std::string>("secondary_lidar_topic", "/livox/lidar2");
     imu_topic_ = declare_parameter<std::string>("imu_topic", "/livox/imu");
@@ -105,7 +123,15 @@ void OdometryNode::loadParameters() {
     input_limits_.imu_history.maximum_samples = count("maximum_imu_samples", 65536);
     input_limits_.maximum_lidar_points = count("maximum_buffered_points", 1000000);
     maximum_queue_events_ = count("maximum_queue_events", maximum_queue_events_);
+    if (config_.duet.adaptive()) {
+        secondary_timeout_ = declare_parameter<double>("secondary_timeout", secondary_timeout_);
+        secondary_recovery_packets_ = count("secondary_recovery_packets", secondary_recovery_packets_);
+        adaptive_input_.emplace(input_limits_.maximum_lidar_points, secondary_timeout_,
+                                secondary_recovery_packets_);
+    }
     output_resolution_ = declare_parameter<double>("output_resolution", .10);
+    if ((config_.duet.race() || config_.duet.adaptive()) && !(output_resolution_ > 0.))
+        throw std::invalid_argument("race requires a positive output_resolution");
     imu_acceleration_scale_ = declare_parameter<double>("imu_acceleration_scale", 1.);
     if (!std::isfinite(imu_acceleration_scale_) || imu_acceleration_scale_ <= 0)
         throw std::invalid_argument("imu_acceleration_scale must be finite and positive");
@@ -120,8 +146,19 @@ void OdometryNode::loadParameters() {
 void OdometryNode::setupPublishers() {
     extrinsic_pub_=create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("/tdt_duet/primary_from_secondary",rclcpp::QoS(10));
     duet_status_pub_=create_publisher<std_msgs::msg::String>("/tdt_duet/status",rclcpp::QoS(10));
-    if (config_.duet.fixed_lag)
+    if (config_.duet.smooth())
         smoother_status_ = create_publisher<std_msgs::msg::String>("/tdt_duet/smoother_status",10);
+    if (base_output_) {
+        body_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_body", 5);
+        odom_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_odom", 5);
+    }
+    if (config_.duet.adaptive()) {
+        freeze_sub_ = create_subscription<std_msgs::msg::String>("frontend/freeze", 1,
+            [this](std_msgs::msg::String::ConstSharedPtr msg) {
+                if (msg->data == std::to_string(reset_cache_.frontendInstanceId()) + ":" +
+                                 std::to_string(epoch_)) freeze_requested_ = true;
+            });
+    }
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("odometry", rclcpp::QoS(200));
     posterior_pub_ = create_publisher<nav_msgs::msg::Odometry>("lidar_odometry", rclcpp::QoS(100));
     frame_pub_ = create_publisher<localization_interfaces::msg::FrontendFrame>("frontend/frame",
@@ -130,7 +167,8 @@ void OdometryNode::setupPublishers() {
         "frontend/odometry", rclcpp::QoS(200));
     session_pub_ = create_publisher<localization_interfaces::msg::FrontendSession>(
         "frontend/session", rclcpp::QoS(1).transient_local());
-    if (declare_parameter<bool>("publish_tf", true) || config_.duet.fixed_lag)
+    if (declare_parameter<bool>("publish_tf", true) ||
+        (config_.duet.profile == DualProfile::Legacy && config_.duet.smooth()))
         broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 }
 
@@ -177,8 +215,16 @@ void OdometryNode::setupServices() {
 void OdometryNode::setupSubscriptions() {
     // 传感器与 reset 共用默认互斥回调组；估计线程独立运行。
     const auto epoch = epoch_;
-    if(config_.duet.enabled) {
-        if(input_type_!="pointcloud2") throw std::invalid_argument("z-lio dual input requires timestamped PointCloud2");
+    if (config_.duet.enabled && get_node_topics_interface()->resolve_topic_name(secondary_topic_) == get_node_topics_interface()->resolve_topic_name(lidar_topic_))
+        throw std::invalid_argument("dual input requires two distinct LiDAR topics");
+    if (config_.duet.enabled && input_type_ == "livox") {
+        secondary_livox_sub_ = create_subscription<livox_ros_driver2::msg::CustomMsg>(
+            secondary_topic_, rclcpp::SensorDataQoS().keep_last(200),
+            [this, epoch](livox_ros_driver2::msg::CustomMsg::ConstSharedPtr message) {
+                if (armed_ && epoch == epoch_)
+                    onLivox(message, 1);
+            });
+    } else if (config_.duet.enabled && input_type_ == "pointcloud2") {
         secondary_sub_=create_subscription<sensor_msgs::msg::PointCloud2>(secondary_topic_,
             rclcpp::SensorDataQoS().keep_last(200),[this,epoch](sensor_msgs::msg::PointCloud2::ConstSharedPtr message) {
                 if(armed_ && epoch==epoch_) onCloud(message,1);
@@ -214,6 +260,9 @@ void OdometryNode::setupSubscriptions() {
 
 /// 在新会话中建立输入准入与工作线程，并保证启动失败后仍可完成停止。
 void OdometryNode::startInput() {
+    recent_ = RecentFrame{};
+    frozen_ = false;
+    freeze_requested_ = false;
     finished_ = std::promise<void>();
     finished_future_ = finished_.get_future().share();
     pending_input_restart_ = false;
@@ -237,6 +286,7 @@ void OdometryNode::closeInput(InputQueue::CloseMode mode) {
     imu_sub_.reset();
     cloud_sub_.reset();
     secondary_sub_.reset();
+    secondary_livox_sub_.reset();
     livox_sub_.reset();
     queue_->close(mode);
     if (worker_.joinable())
@@ -278,15 +328,22 @@ void OdometryNode::onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message
         return;
     try {
         auto points=decoder_->decode(*message);
+        if (sensor && config_.duet.adaptive() && points.empty()) return;
         for(auto& p:points) p.sensor=sensor;
         queue_->push(std::move(points));
     } catch (const std::exception& error) {
+        if (sensor && config_.duet.adaptive()) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                 "discarding secondary PointCloud2 packet: %s", error.what());
+            return;
+        }
         fail(std::string("PointCloud2 input failed: ") + error.what());
     }
 }
 
 /// 解码有效 Livox 回波并加入输入通道。
-void OdometryNode::onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr message) {
+void OdometryNode::onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr message,
+                           std::uint8_t sensor) {
     const InputQueue::Admission input(*queue_);
     if (!input)
         return;
@@ -302,10 +359,16 @@ void OdometryNode::onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr mes
         for (const auto& point : message->points) {
             if ((point.tag & 0x30) != 0 && (point.tag & 0x30) != 0x10)
                 continue;
-            scan.push_back({Vec3(point.x, point.y, point.z), begin + point.offset_time, 0});
+            scan.push_back({Vec3(point.x, point.y, point.z), begin + point.offset_time, 0, sensor});
         }
+        if (sensor && config_.duet.adaptive() && scan.empty()) return;
         queue_->push(std::move(scan));
     } catch (const std::exception& error) {
+        if (sensor && config_.duet.adaptive()) {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                 "discarding secondary Livox packet: %s", error.what());
+            return;
+        }
         fail(std::string("Livox input failed: ") + error.what());
     }
 }
@@ -386,8 +449,54 @@ void OdometryNode::recoverInput() {
 /// 将最新后验提交给实时输出预测器。
 void OdometryNode::commit(const Estimate& estimate) {
     std::lock_guard<std::mutex> lock(prediction_mutex_);
+    // First accepted posterior, before the prediction callback or smoother can see it.
+    if (base_output_ && !has_posterior_)
+        base_output_->initialize(estimate.state.pose);
     if (!predictor_->correct(estimate, odometry_->gravity()))
         throw std::runtime_error("posterior commit time did not advance");
+}
+
+nav_msgs::msg::Odometry OdometryNode::outputOdometry(const Estimate& estimate,
+                                                     const Vec3& omega) const {
+    auto out = makeOdometryMessage(estimate, omega, frames_, config_.noise.gyro_sample_variance);
+    if (base_output_)
+        base_output_->convert(out, estimate.state.pose);
+    return out;
+}
+
+sensor_msgs::msg::PointCloud2 OdometryNode::outputCloud(const std::vector<Vec3>& points,
+                                                        const std_msgs::msg::Header& header) const {
+    return makePointCloudMessage(points, header, frames_.body,
+                                 base_output_ ? &base_output_->imu_from_base : nullptr);
+}
+
+void OdometryNode::publishCurrentCloud(const FrameResult& step, const std_msgs::msg::Header& header) {
+    if (!base_output_ || step.cloud.empty()) return;
+    if (body_cloud_->get_subscription_count())
+        body_cloud_->publish(outputCloud(step.cloud, header));
+    if (odom_cloud_->get_subscription_count()) {
+        // T_OB * T_BI = T_OW * T_WI. Apply directly in double precision.
+        std::vector<Vec3> world;
+        world.reserve(step.cloud.size());
+        for (const auto& point : step.cloud)
+            world.push_back(base_output_->odom_from_world.apply(step.estimate.state.pose.apply(point)));
+        odom_cloud_->publish(makePointCloudMessage(world, header, frames_.world));
+    }
+}
+
+void OdometryNode::publishRecent(bool flush) {
+    auto frame = recent_.take(flush);
+    if (!frame) return;
+    localization_interfaces::msg::FrontendFrame message;
+    message.instance_id = reset_cache_.frontendInstanceId();
+    message.epoch = epoch_;
+    message.sequence = ++sequence_;
+    message.begin = makeTimeMessage(frame->begin);
+    message.odometry = outputOdometry(frame->estimate, frame->angular_velocity);
+    message.matches = static_cast<std::uint32_t>(frame->matches);
+    message.lidar_updated = frame->lidar_updated;
+    message.cloud = outputCloud(frame->cloud, message.odometry.header);
+    frame_pub_->publish(message);
 }
 
 /// 处理可用观测并发布后验结果。
@@ -396,27 +505,52 @@ void OdometryNode::collect(bool flush) {
         commit(odometry_->estimate());
         has_posterior_ = true;
     }
+    if (freeze_requested_ && !frozen_ && config_.duet.adaptive()) {
+        // Linearize the last mapping publication with the first RecentFrame;
+        // don't join a slow outstanding solver on the real-time processing path.
+        {
+            std::lock_guard<std::mutex> lock(smoother_mutex_);
+            smoother_stopping_ = true;
+            smoother_queue_.clear();
+            frozen_ = true;
+        }
+        smoother_ready_.notify_one();
+        odometry_->freezeMapping();
+        RCLCPP_INFO(get_logger(), "adaptive: RACE, raw odometry and sequence preserved");
+    }
     auto results = odometry_->processAvailable(flush);
     if (!results.empty())
         commit(results.back().estimate);
+    if (adaptive_input_ && odometry_->initialized())
+        adaptive_input_->checkRecovery(odometry_->estimate().state.time,
+            [this](const Scan& probe) { return odometry_->secondaryConsistent(probe); });
     for (auto& result : results) {
         localization_interfaces::msg::FrontendFrame message;
         message.instance_id = reset_cache_.frontendInstanceId();
         message.epoch = epoch_;
-        if (!config_.duet.fixed_lag) message.sequence = ++sequence_;
+        if (!config_.duet.smooth() && !config_.duet.race()) message.sequence = ++sequence_;
         message.begin = static_cast<builtin_interfaces::msg::Time>(rclcpp::Time(result.begin));
-        message.odometry = makeOdometryMessage(result.estimate, result.angular_velocity, frames_,
-                                               config_.noise.gyro_sample_variance);
+        message.odometry = outputOdometry(result.estimate, result.angular_velocity);
+        publishCurrentCloud(result, message.odometry.header);
         message.matches = static_cast<std::uint32_t>(result.matches);
         message.lidar_updated = result.lidar_updated;
-        message.cloud = makePointCloudMessage(result.cloud, message.odometry.header, frames_.body);
-        if (result.lag_packet) {
+        if (result.lag_packet || config_.duet.race() || frozen_) {
             std_msgs::msg::String status;
             std::ostringstream json;
             json << "{\"state_dimension\":15,\"points\":[" << result.duet_points[0] << "," << result.duet_points[1]
-                 << "],\"matches_total\":" << result.matches << ",\"front_ms\":" << result.processing_ms << "}";
+                 << "],\"matches_total\":" << result.matches << ",\"front_ms\":" << result.processing_ms;
+            if (adaptive_input_)
+                json << ",\"secondary_mode\":\"" << adaptive_input_->status()
+                     << "\",\"secondary_checks\":" << adaptive_input_->consecutive();
+            json << "}";
             status.data=json.str(); duet_status_pub_->publish(status);
-            message.odometry.header.frame_id = "duet_raw_odom";
+            if (config_.duet.race() || frozen_) {
+                posterior_pub_->publish(message.odometry);
+                recent_.push(result);
+                publishRecent(false);
+                continue;
+            }
+            if (!config_.duet.adaptive()) message.odometry.header.frame_id = "duet_raw_odom";
             posterior_pub_->publish(message.odometry);
             {
                 std::lock_guard<std::mutex> lock(smoother_mutex_);
@@ -426,6 +560,7 @@ void OdometryNode::collect(bool flush) {
             smoother_ready_.notify_one();
             continue;
         }
+        message.cloud = outputCloud(result.cloud, message.odometry.header);
         if(config_.duet.enabled) {
             geometry_msgs::msg::PoseWithCovarianceStamped ext;
             ext.header=message.odometry.header;ext.header.frame_id="front_mid360";
@@ -450,6 +585,7 @@ void OdometryNode::collect(bool flush) {
         posterior_pub_->publish(message.odometry);
         frame_pub_->publish(message);
     }
+    if (flush && (config_.duet.race() || frozen_)) publishRecent(true);
     if (const auto watermark = odometry_->posteriorWatermark()) {
         std::lock_guard<std::mutex> lock(prediction_mutex_);
         predictor_->discardBefore(*watermark);
@@ -460,19 +596,37 @@ void OdometryNode::collect(bool flush) {
 void OdometryNode::work() {
     try {
         DualInput merge(input_limits_.maximum_lidar_points);
+        if (config_.duet.adaptive())
+            adaptive_input_.emplace(input_limits_.maximum_lidar_points, secondary_timeout_,
+                                    secondary_recovery_packets_);
         bool received_input = false;
         while (auto event = queue_->take()) {
             received_input = true;
-            if (const auto* imu = std::get_if<Imu>(&*event))
+            if (const auto* imu = std::get_if<Imu>(&*event)) {
                 odometry_->addImu(*imu);
-            else {
+                if (adaptive_input_) {
+                    auto ready = adaptive_input_->onImu(imu->time);
+                    if (!ready.empty()) odometry_->addScan(std::move(ready));
+                }
+            } else {
                 auto scan=std::move(std::get<Scan>(*event));
-                if(config_.duet.enabled) scan=merge.push(std::move(scan));
+                if (config_.duet.enabled) {
+                    if (adaptive_input_)
+                        scan = adaptive_input_->push(std::move(scan), odometry_->initialized(),
+                                                     odometry_->posteriorWatermark());
+                    else if (config_.duet.profile == DualProfile::Legacy) scan = merge.push(std::move(scan));
+                    else scan = merge.pushForOdometry(std::move(scan), odometry_->initialized(),
+                                                       odometry_->posteriorWatermark());
+                }
                 if(!scan.empty()) odometry_->addScan(std::move(scan));
             }
             collect();
         }
         if (!queue_->failed()) {
+            if (adaptive_input_) {
+                auto tail = adaptive_input_->drain();
+                if (!tail.empty()) odometry_->addScan(std::move(tail));
+            }
             collect(true);
             if(config_.duet.enabled && merge.size()) RCLCPP_WARN(get_logger(),"duet EOF: %zu points outside common LiDAR coverage",merge.size());
         }
@@ -491,16 +645,15 @@ void OdometryNode::work() {
 
 /// 发布主里程计及对应坐标变换。
 void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocity) {
-    const auto odometry = makeOdometryMessage(estimate, angular_velocity, frames_,
-                                              config_.noise.gyro_sample_variance);
+    const auto odometry = outputOdometry(estimate, angular_velocity);
     auto raw = odometry;
-    if (config_.duet.fixed_lag) raw.header.frame_id = "duet_raw_odom";
+    if (config_.duet.smooth() && !config_.duet.adaptive()) raw.header.frame_id = "duet_raw_odom";
     odom_pub_->publish(raw);
     localization_interfaces::msg::FrontendOdometry message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.odometry = odometry;
-    if (config_.duet.fixed_lag) {
+    if (config_.duet.smooth() && !config_.duet.adaptive()) {
         const Pose correction = currentCorrection();
         if (broadcaster_) {
             geometry_msgs::msg::TransformStamped tf;
@@ -526,7 +679,7 @@ void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocit
         cov = (A*cov*A.transpose()).eval();
     }
     prediction_pub_->publish(message);
-    if (broadcaster_ && !config_.duet.fixed_lag) {
+    if (broadcaster_ && (!config_.duet.smooth() || config_.duet.profile != DualProfile::Legacy)) {
         geometry_msgs::msg::TransformStamped transform;
         transform.header = raw.header;
         transform.child_frame_id = frames_.body;
@@ -581,7 +734,13 @@ void OdometryNode::reset(const localization_interfaces::srv::ResetFrontend::Requ
                           predictor_->canReset(previous.state.time) && odometry_->resetWarm();
         if (warm) {
             predictor_->reset(odometry_->estimate(), odometry_->gravity());
-            setResetBoundary(result, source_epoch, previous.state, odometry_->estimate().state);
+            State before = previous.state, after = odometry_->estimate().state;
+            if (base_output_) {
+                before.pose = base_output_->pose(before.pose);
+                base_output_->initialize(after.pose);
+                after.pose = base_output_->pose(after.pose);
+            }
+            setResetBoundary(result, source_epoch, before, after);
         } else {
             odometry_ = std::move(prepared.odometry);
             predictor_ = std::move(prepared.predictor);

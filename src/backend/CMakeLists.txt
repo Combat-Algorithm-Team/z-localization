@@ -63,6 +63,9 @@ add_library(backend_core STATIC
     src/pose_conditioning.cpp
     src/config.cpp
     src/loop_consistency.cpp
+    src/adaptive.cpp
+    src/startup_alignment.cpp
+    src/startup_session.cpp
     src/localization.cpp
     src/covariance.cpp
     src/directory.cpp
@@ -167,13 +170,19 @@ endforeach()
 ament_target_dependencies(body_calibration_node rclcpp geometry_msgs nav_msgs tf2 tf2_ros tf2_eigen)
 install(TARGETS backend_node ${BACKEND_TOOLS}
     RUNTIME DESTINATION lib/${PROJECT_NAME})
-install(FILES ../../config/backend.yaml
+install(FILES ../../config/backend.yaml ../../config/backend_rm_adaptive.yaml
     DESTINATION share/${PROJECT_NAME}/config)
 install(DIRECTORY rviz docs DESTINATION share/${PROJECT_NAME}
     PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME}
     FILES_MATCHING PATTERN "*.launch.py" PATTERN "__pycache__" EXCLUDE)
 install(FILES README.md ../../LICENSE DESTINATION share/${PROJECT_NAME})
+
+# Standalone offline pipeline: no process ever loads both GTSAM 4.2 and 4.3.
+add_library(zlio_visibility SHARED offline/visibility.cpp)
+install(TARGETS zlio_visibility LIBRARY DESTINATION lib/${PROJECT_NAME})
+install(PROGRAMS offline/zlio_offline.py DESTINATION lib/${PROJECT_NAME} RENAME zlio_offline)
+install(FILES offline/geometry.py offline/acquisition.py DESTINATION lib/${PROJECT_NAME})
 
 localization_enable_warnings()
 if(BUILD_TESTING)

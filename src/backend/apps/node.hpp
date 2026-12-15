@@ -23,6 +23,7 @@
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <string>
 #include <utility>
@@ -173,6 +174,9 @@ private:
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_service_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr relocalize_service_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr reset_service_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr adaptive_pub_, freeze_pub_;
+    std::atomic<std::uint64_t> adaptive_instance_{0}, adaptive_epoch_{0};
+    std::string last_adaptive_report_;
     bool logged_first_frame_ = false;
 };
 

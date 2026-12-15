@@ -33,4 +33,6 @@ bool saveMapCloud(const std::string& path, const std::vector<Keyframe>& frames, 
 /// 以一致轨迹快照生成地图包，并通过目录事务替换目标。
 bool saveMapBundle(const std::string& directory, const KeyframeMap& trajectory,
                    const PlaceDescriptor& descriptor, const BundleOptions& options);
+bool saveMapBundle(const std::string& directory, const std::vector<Keyframe>& frames,
+                   const PlaceDescriptor& descriptor, const BundleOptions& options);
 }  // namespace backend

@@ -236,5 +236,217 @@ TEST_F(LocalizationFlow, UwbBootstrapRejectsAnOutlierOnceThenAcceptsFreshEvidenc
     EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
     EXPECT_TRUE(controller->latestUwbBodyPositionMap());
 }
+
+TEST_F(LocalizationFlow, RaceRequiresExplicitStartupPrior) {
+    config.recovery.require_hint = true;
+    EXPECT_THROW(start(true), std::invalid_argument);
+}
+
+TEST_F(LocalizationFlow, OdomHintMovesDuringTwoDisjointVotes) {
+    config.recovery.require_hint = true;
+    config.recovery.confirmations = 2;
+    config.recovery.source.min_frames = 2;
+    config.recovery.source.max_frames = 2;
+    config.startup_hint.T_map_sensor = testing::scenePose(.02, 0., 0., .01);
+    config.startup_hint.odom_origin = true;
+    config.startup_hint.force_until_matched = true;
+    config.startup_hint.max_translation = .09;
+    start(true);
+    for (int i = 0; i < 4; ++i) {
+        auto pose = testing::scenePose(.3 + .05 * i, 0., 0., .01 * i);
+        ASSERT_TRUE(ingest(frame(10. + .2 * i, pose, pose)));
+        maintain();
+        maintain();  // must not vote again on a duplicate source or overlapping window
+        EXPECT_EQ(controller->status(),
+                  i == 3 ? LocalizationStatus::Normal : LocalizationStatus::Initializing);
+    }
+}
+
+TEST_F(LocalizationFlow, StartupTerminalBoundsRejectGeometricallyValidButDistantPose) {
+    config.startup_hint.T_map_sensor = testing::scenePose(.12, 0., 0., 0.);
+    config.startup_hint.odom_origin = true;
+    config.startup_hint.force_until_matched = true;
+    config.startup_hint.max_translation = .03;
+    start(true);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(
+            ingest(frame(10. + i, Eigen::Matrix4d::Identity(), Eigen::Matrix4d::Identity())));
+        maintain();
+        EXPECT_EQ(controller->status(), LocalizationStatus::Initializing);
+        EXPECT_TRUE(trajectory.empty());
+    }
+}
+
+TEST_F(LocalizationFlow, AdaptiveWithoutUwbKeepsIdentityDespiteNonIdentityGraph) {
+    config.loop.enabled = true;
+    config.adaptive.enabled = true;
+    const auto hint = testing::scenePose(5., -3., .4, .6);
+    config.startup_hint.T_map_sensor = hint;
+    config.startup_hint.odom_origin = true;
+    start(false);
+    const auto p = testing::scenePose(1., 2., .1, -.2);
+    auto f = frame(10., p, p);
+    f.pose_covariance(0, 0) = .04;
+    ASSERT_TRUE(ingest(f));
+    maintain();
+    ASSERT_FALSE(trajectory.empty());
+    ASSERT_LT((trajectory.latest().optimized_pose - hint * p).norm(), 1.e-6);
+    EXPECT_FALSE(controller->ingestStartupFix(10., Eigen::Vector3d::Zero(), 0));
+    const auto synced = controller->project(f, Timestamp::fromSeconds(f.timestamp));
+    ASSERT_TRUE(synced.should_publish_tf);
+    for (const auto& result : {synced, output(f)}) {
+        ASSERT_TRUE(result.valid);
+        EXPECT_TRUE(result.T_map_odom.isIdentity(0.));
+        EXPECT_TRUE(result.T_map_sensor.isApprox(p));
+        EXPECT_TRUE(result.pose_covariance_valid);
+        EXPECT_TRUE(result.pose_covariance.isApprox(f.pose_covariance));
+    }
+    EXPECT_NE(controller->adaptiveReport().find("alignment=OFF"), std::string::npos);
+}
+
+TEST_F(LocalizationFlow, StartupUwbInterpolatesAntennaThenLatchesRepeatedConflicts) {
+    config.loop.enabled = true;
+    config.adaptive.enabled = config.adaptive.startup_uwb = true;
+    auto& fit = config.adaptive.alignment;
+    fit.min_pairs = 7;
+    fit.holdout = 2;
+    fit.min_span = 1.;
+    fit.sigma_xy = .002;
+    fit.radius = 2.;
+    config.innovation.conflicts_before_suspect = 2;
+    config.uwb.time_offset_seconds = -.15;
+    config.uwb.odom_sync_tolerance = .03;
+    config.uwb.antenna_position_sensor = Eigen::Vector3d(.31, -.12, .2);
+    config.uwb.T_map_uwb_fixed = testing::scenePose(-2., 1., 0., -.1);
+    start(false);
+    // 保持局部图只有一帧，只用高频预测样本做时间配对。
+    const auto first = frame(10., Eigen::Matrix4d::Identity(), Eigen::Matrix4d::Identity());
+    ASSERT_TRUE(ingest(first));
+    ASSERT_FALSE(output(first).valid);
+    ASSERT_FALSE(controller->mapSnapshot(false));
+    const auto alignment = testing::scenePose(4., -2., 0., .4);
+    const auto pose = [](double t) { return testing::scenePose(.6 * t, .2 * t, 0., .35 * t); };
+    const Eigen::Matrix4d uwb_from_odom = config.uwb.T_map_uwb_fixed.inverse() * alignment;
+    for (int i = 0; i < fit.min_pairs + 3; ++i) {
+        SCOPED_TRACE(i);
+        const double stamp = 10. + i, receipt = stamp + .15;
+        const Eigen::Matrix4d u = uwb_from_odom * pose(i);
+        Eigen::Vector3d raw =
+            u.block<3, 3>(0, 0) * config.uwb.antenna_position_sensor + u.block<3, 1>(0, 3);
+        if (i == fit.min_pairs || i == fit.min_pairs + 1)
+            raw.x() += 8.;
+        controller->ingestStartupPrediction(stamp - .02, pose(i - .02), 0);
+        controller->ingestStartupPrediction(stamp, Eigen::Matrix4d::Identity(), 1);
+        EXPECT_FALSE(controller->ingestStartupFix(receipt, raw, 1));
+        ASSERT_TRUE(controller->ingestStartupFix(receipt, raw, 0));
+        EXPECT_FALSE(controller->ingestStartupFix(receipt, raw, 0));
+        EXPECT_FALSE(controller->ingestStartupFix(receipt - .02, raw, 0));
+        maintain();
+        if (i == fit.min_pairs - 1) {
+            EXPECT_FALSE(controller->fieldFromGraph());  // 右端点尚未到达
+        }
+        controller->ingestStartupPrediction(stamp + .02, pose(i + .02), 0);
+        maintain();
+        if (i < fit.min_pairs - 1) {
+            EXPECT_FALSE(controller->fieldFromGraph());
+        } else if (i <= fit.min_pairs) {
+            ASSERT_TRUE(controller->fieldFromGraph()) << controller->adaptiveReport();
+            EXPECT_LT((*controller->fieldFromGraph() - alignment).norm(), 1.e-6);
+            EXPECT_LT((output(first).T_map_odom - alignment).norm(), 1.e-6);
+            const auto view = controller->mapSnapshot(false);
+            ASSERT_TRUE(view);
+            ASSERT_EQ(view->frames.size(), 1u);
+            EXPECT_LT((view->frames.front().optimized_pose - alignment).norm(), 1.e-6);
+            EXPECT_TRUE(trajectory.latest().optimized_pose.isIdentity(1.e-6));
+        } else {
+            EXPECT_EQ(controller->snapshot().localization.status, LocalizationStatus::Suspect);
+            EXPECT_FALSE(controller->fieldFromGraph());
+            EXPECT_FALSE(output(first).valid);
+            EXPECT_FALSE(controller->mapSnapshot(false));
+            EXPECT_NE(controller->adaptiveReport().find("alignment=SUSPECT"), std::string::npos);
+        }
+    }
+}
+
+TEST_F(LocalizationFlow, AdaptiveStationaryOrUnvisitedRegionCannotActivate) {
+    config.loop.enabled = true;
+    config.adaptive.enabled = true;
+    config.adaptive.min_frames = 4;
+    config.adaptive.minimum_distance = 1.;
+    config.adaptive.regions = {40., 40., 2.};
+    start(false);
+    for (int i = 0; i < 18; ++i) {
+        auto p = testing::scenePose(i < 8 ? 0. : .4 * (i - 8), 0., 0., 0.);
+        ASSERT_TRUE(ingest(frame(10. + i, p, p)));
+        maintain();
+        EXPECT_FALSE(controller->adaptiveRace());
+        EXPECT_TRUE(prior.empty());
+    }
+}
+
+TEST_F(LocalizationFlow, StartupAlignmentNeedsVerifiedFieldRegionsBeforeGlobalReady) {
+    config.loop.enabled = true;
+    auto& a = config.adaptive;
+    a.enabled = a.startup_uwb = true;
+    a.alignment.min_pairs = 5;
+    a.alignment.holdout = 2;
+    a.alignment.min_span = .1;
+    a.alignment.sigma_xy = .002;
+    a.alignment.radius = 2.;
+    a.min_frames = 6;
+    a.voxel = .51;
+    a.minimum_distance = 1.;
+    a.verify_seconds = 2.;
+    a.verify_distance = .5;
+    // 车体只沿 odom 的 X 轴移动。必访区在场地坐标中，原始里程计永远到不了。
+    a.regions = {12.5, -6., 2.};
+    start(false);
+    bool aligned_before_ready = false;
+    for (int i = 0; i < 21 && !controller->adaptiveRace(); ++i) {
+        const auto p = testing::scenePose(.3 * i, 0., 0., 0.);
+        const double t = 10. + i;
+        ASSERT_TRUE(ingest(frame(t, p, p)));
+        controller->ingestStartupPrediction(t, p, 0);
+        ASSERT_TRUE(controller->ingestStartupFix(t, Eigen::Vector3d(12. + .3 * i, -6., 0.), 0));
+        maintain();
+        if (controller->fieldFromGraph() && !controller->adaptiveRace()) {
+            aligned_before_ready = true;
+            EXPECT_NE(controller->adaptiveReport().find("global_ready=false"), std::string::npos);
+        }
+    }
+    EXPECT_TRUE(aligned_before_ready);
+    ASSERT_TRUE(controller->adaptiveRace()) << controller->adaptiveReport();
+    EXPECT_NE(controller->adaptiveReport().find("global_ready=true"), std::string::npos);
+}
+
+TEST_F(LocalizationFlow, AdaptiveVerifiesNewGeometryThenFreezesWithoutReset) {
+    config.loop.enabled = true;
+    config.adaptive.enabled = true;
+    auto& a = config.adaptive;
+    a.min_frames = 6;
+    a.voxel = .51;
+    a.minimum_distance = 1.;
+    a.verify_seconds = 2.;
+    a.verify_distance = .5;
+    a.regions = {.5, 0., 2.};
+    start(false);
+    int verifying = 0;
+    for (int i = 0; i < 21 && !controller->adaptiveRace(); ++i) {
+        auto p = testing::scenePose(.3 * i, 0., 0., 0.);
+        ASSERT_TRUE(ingest(frame(10. + i, p, p)));
+        maintain();
+        verifying += controller->adaptiveReport().find("mode=VERIFYING") != std::string::npos;
+    }
+    ASSERT_TRUE(controller->adaptiveRace()) << controller->adaptiveReport();
+    EXPECT_GE(verifying, 3);
+    EXPECT_FALSE(prior.empty());
+    const auto revision = prior.revision();
+    auto p = testing::scenePose(4., 0., 0., 0.);
+    ASSERT_TRUE(ingest(frame(35., p, p)));
+    maintain();
+    EXPECT_EQ(prior.revision(), revision);
+    EXPECT_TRUE(reset.requests.empty());
+    EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+}
 }  // namespace
 }  // namespace backend

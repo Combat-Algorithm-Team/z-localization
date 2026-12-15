@@ -50,6 +50,19 @@ public:
                  FrontendResetPort& reset_port, StateSink& state_sink,
                  VisualizationSink& visualization_sink);
 
+    bool adaptiveRace() const { return adaptive_race_.load(); }
+    std::string adaptiveReport() const;
+    void ingestStartupPrediction(double stamp, const Eigen::Matrix4d& pose, std::uint64_t epoch);
+    bool ingestStartupFix(double stamp, const Eigen::Vector3d& fix, std::uint64_t epoch);
+    // 统一全局输出基准，未通过对齐时拒绝发布/导出。
+    std::optional<Eigen::Matrix4d> fieldFromGraph() const;
+    struct MapSnapshot {
+        std::vector<Keyframe> frames;
+        Eigen::Matrix4d field_from_graph;
+        std::uint64_t epoch;
+    };
+    /// 轨迹视图始终使用运行图，地图视图在热切换后使用冻结先验。
+    std::optional<MapSnapshot> mapSnapshot(bool trajectory_only) const;
     /// 初始化 epoch 0。启动提示只提供初值：先验图负责几何验证，UWB-only 等待
     /// 可观运动，二者都没有时直接选择里程计 gauge。
     void initialize();
@@ -141,12 +154,21 @@ private:
         EpochAnchor anchor;
     };
 
+    struct FieldAlignment {
+        std::optional<Eigen::Matrix4d> transform;
+        Eigen::Vector2d center = Eigen::Vector2d::Zero();
+        double center_variance = 0., yaw_variance = 0.;
+        bool suspect = false;
+    };
+    void projectField(LocalizationProjection&, const FieldAlignment&, const Eigen::Matrix4d&,
+                      const PoseCovariance6d&, bool) const;
     /// 保存一次完整提交的位姿、状态和代次。
     struct OutputView {
         PoseOutput poses;
         LocalizationStateSnapshot state;
         std::uint64_t epoch;
         bool odometry_connected;
+        FieldAlignment field;
     };
     /// 在锁内安装状态、位姿和诊断原因一致的不可变输出视图。
     void publishOutputViewLocked();
@@ -347,6 +369,25 @@ private:
     FrontendStatus frontend_status_ = FrontendStatus::Active;
     std::uint64_t active_epoch_ = 0;
 
+    struct Confirmation {
+        RecoveryIdentity identity;
+        double time;
+        Eigen::Matrix4d map_odom;
+        int votes;
+    };
+    std::optional<Confirmation> confirmation_;
+    bool confirmRecoveryLocked(const RecoveryWork&, const RecoveryResult&);
+    struct AdaptiveSession;
+    std::shared_ptr<AdaptiveSession> adaptive_;
+    std::atomic<bool> adaptive_race_{false};
+    std::string adaptive_report_;
+    void advanceAdaptive();
+    struct StartupSession;
+    std::shared_ptr<StartupSession> startup_;
+    FieldAlignment field_;
+    std::string startup_report_;
+    void resetStartupLocked();
+    void advanceStartup();
     TrackingMatcher tracking_;
     RecoveryMatcher recovery_;
     LoopMatcher loop_cycle_;

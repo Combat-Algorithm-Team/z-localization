@@ -17,6 +17,15 @@
 
 namespace backend {
 namespace {
+// Tight association only in tracking: keep the original denominator, including
+// occluded rays. Recovery and loop retrieval retain their larger search basin.
+RegistrationConfig staticTracking(const TrackingMatcherConfig& config) {
+    auto reg = config.registration;
+    if (config.tracking.static_radius > 0.)
+        reg.max_correspondence_distance =
+            std::min(reg.max_correspondence_distance, config.tracking.static_radius);
+    return reg;
+}
 /// 格式化点面配准的几何及信息质量摘要。
 std::string qualitySummary(const ObservabilityQuality& quality) {
     std::ostringstream text;
@@ -39,7 +48,7 @@ TrackingMatcher::TrackingMatcher(TrackingMatcherConfig config, const KeyframeMap
     : config_(std::move(config)),
       prior_map_(prior),
       target_cache_(targets),
-      corrector_(config_.registration, &targets.preparedTargets()) {
+      corrector_(staticTracking(config_), &targets.preparedTargets()) {
 }
 /// 准备因果配准源、参考关键帧及只读目标几何。
 void TrackingMatcher::prepare(GlobalObservationWork& work) const {
@@ -116,7 +125,16 @@ void TrackingMatcher::classifyObservation(const GlobalObservationWork& work,
         if (!invalid_reason.empty()) {
             reason << ", information=" << invalid_reason;
         }
-        observation.evidence.disposition = ObservationDisposition::ModelInvalid;
+        // A well-supported, finite fit that only ran out of iterations is a
+        // missed update, not a new anchor. Keep the existing conflict counter;
+        // bad geometry, rank failure and non-finite estimates still freeze now.
+        const auto& r = observation.registration;
+        const bool transient = config_.tracking.static_radius > 0. && !r.converged &&
+                               r.source_to_target.allFinite() && r.quality.observable &&
+                               r.quality.residual_ok && r.quality.correspondences_ok &&
+                               r.measurement_information.valid;
+        observation.evidence.disposition =
+            transient ? ObservationDisposition::Conflict : ObservationDisposition::ModelInvalid;
         observation.evidence.reason = reason.str();
         return;
     }

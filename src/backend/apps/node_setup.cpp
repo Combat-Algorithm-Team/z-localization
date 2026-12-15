@@ -43,6 +43,11 @@ LocalizationNode::LocalizationNode(const rclcpp::NodeOptions& options)
           *this, parameters_, trajectory_, prior_map_, failed_,
           [this](const char* name, std::exception_ptr error) { handleFailure(name, error); }) {
     initializeRuntime();
+    if (parameters_.runtime.adaptive.enabled) {
+        adaptive_pub_ = create_publisher<std_msgs::msg::String>(
+            "~/adaptive_state", rclcpp::QoS(1).transient_local());
+        freeze_pub_=create_publisher<std_msgs::msg::String>("frontend/freeze",1);
+    }
     publisher_.configure();
     configureExecution();
     configureServices();
@@ -155,6 +160,7 @@ void LocalizationNode::completeStartup() {
             << (parameters_.runtime.prior_map_enabled ? "enabled" : "disabled")
             << ", loop=" << (parameters_.runtime.loop.enabled ? "enabled" : "disabled")
             << ", uwb=" << (parameters_.runtime.uwb.enabled ? "enabled" : "disabled")
+            << ", startup_uwb=" << (parameters_.runtime.adaptive.startup_uwb ? "on" : "off")
             << ", uwb_dimension=" << (parameters_.runtime.uwb.use_z ? "xyz" : "xy")
             << ", uwb_zero_pose="
             << (parameters_.runtime.uwb.estimate_zero_pose_online ? "online" : "fixed")

@@ -142,17 +142,31 @@ void Publisher::publishState(const LocalizationSnapshot& snapshot) {
                              snapshot.localization.generation, snapshot.pose_revision);
 }
 
+bool Publisher::publishTransform(const LocalizationProjection& projection,
+                                 const builtin_interfaces::msg::Time& stamp) {
+    if (!tf_broadcaster_) return false;
+    if (parameters_.runtime.adaptive.enabled) {
+        const auto ns = rclcpp::Time(stamp).nanoseconds();
+        if (ns <= 0 || (projection.epoch == last_tf_epoch_ && ns <= last_tf_stamp_ns_))
+            return false;
+        last_tf_epoch_ = projection.epoch;
+        last_tf_stamp_ns_ = ns;
+    }
+    tf_broadcaster_->sendTransform(toRosTransform(
+        projection.T_map_odom, parameters_.input.map_frame, parameters_.input.odom_frame, stamp));
+    return true;
+}
+
 /// 发布允许推进的 map → odom TF 及同版本定位状态。
 void Publisher::publishProjection(const LocalizationProjection& projection,
                                   const builtin_interfaces::msg::Time& stamp) {
     if (!projection.should_publish_tf || !tf_broadcaster_) {
         return;
     }
-    tf_broadcaster_->sendTransform(toRosTransform(
-        projection.T_map_odom, parameters_.input.map_frame, parameters_.input.odom_frame, stamp));
+    const bool sent = publishTransform(projection, stamp);
     publishLocalizationState(projection.status, projection.reason, projection.estimator_failures,
                              rclcpp::Time(stamp),
-                             /*tf_published=*/true, projection.epoch, projection.state_generation,
+                             sent, projection.epoch, projection.state_generation,
                              projection.pose_revision);
 }
 

@@ -35,6 +35,28 @@ void ParameterReader::loadUwb() {
     getParam("uwb/recovery_candidates", parameters_.runtime.uwb.recovery_candidates);
     loadUwbMeasurementModel();
     loadUwbBootstrap();
+    auto& adaptive = parameters_.runtime.adaptive;
+    getParam("startup_uwb/enabled", adaptive.startup_uwb);
+    auto& a = adaptive.alignment;
+    getParam("startup_uwb/min_pairs", a.min_pairs);
+    getParam("startup_uwb/holdout", a.holdout);
+    getParam("startup_uwb/min_span", a.min_span);
+    getParam("startup_uwb/sigma_xy", a.sigma_xy);
+    getParam("startup_uwb/max_rmse", a.max_rmse);
+    getParam("startup_uwb/max_e95", a.max_e95);
+    getParam("startup_uwb/radius", a.radius);
+    getParam("startup_uwb/height", a.height);
+    getParam("startup_uwb/yaw_deg", a.yaw_deg);
+    getParam("startup_uwb/yaw_sigma_deg", a.yaw_sigma_deg);
+    getParam("startup_uwb/cad_sigma_deg", a.cad_sigma_deg);
+    getParam("startup_uwb/cad_lines_deg", a.cad_lines_deg);
+    getParam("startup_uwb/control_point", a.control_point);
+    getParam("startup_uwb/control_tolerance", a.control_tolerance);
+    if (adaptive.startup_uwb &&
+        (parameters_.input.frontend != "zlio" || parameters_.runtime.uwb.use_z ||
+         (parameters_.input.uwb_frame == parameters_.input.map_frame &&
+          !parameters_.runtime.uwb.T_map_uwb_fixed.isIdentity(1.e-12))))
+        throw std::invalid_argument("startup_uwb requires ZLIO, XY fixes and unambiguous uwb.frame");
 }
 
 /// 读取在线坐标标定开关及固定 UWB 到地图坐标变换。
@@ -211,11 +233,20 @@ void ParameterReader::loadResetAndStartup() {
     getParam<double>("startup_hint/z", startup_position.z(), 0.0);
     double startup_yaw_deg = 0.0;
     getParam<double>("startup_hint/yaw_deg", startup_yaw_deg, 0.0);
+    auto& hint = parameters_.runtime.startup_hint;
+    getParam("startup_hint/odom_origin", hint.odom_origin);
+    getParam("startup_hint/max_translation", hint.max_translation);
+    getParam("startup_hint/max_rotation_deg", hint.max_rotation_deg);
+    if (!startup_position.allFinite() || !std::isfinite(startup_yaw_deg) ||
+        !std::isfinite(hint.max_translation) || !std::isfinite(hint.max_rotation_deg) ||
+        hint.max_translation < 0. || hint.max_rotation_deg < 0.)
+        throw std::invalid_argument("invalid startup pose or correction bounds");
     if (startup_hint_enabled) {
         const Eigen::Matrix4d T_map_body =
             yawGuess(degreesToRadians(startup_yaw_deg), startup_position);
         parameters_.runtime.startup_hint.T_map_sensor =
-            parameters_.input.body_transform.sensorPoseFromBodyPose(T_map_body);
+            hint.odom_origin ? T_map_body
+                             : parameters_.input.body_transform.sensorPoseFromBodyPose(T_map_body);
     } else {
         parameters_.runtime.startup_hint.T_map_sensor.reset();
     }

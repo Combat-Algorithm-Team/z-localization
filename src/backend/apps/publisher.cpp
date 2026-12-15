@@ -191,6 +191,9 @@ void Publisher::publishPrediction(const nav_msgs::msg::Odometry& odom,
     std::lock_guard<std::mutex> lock(publication_mutex_);
     if (!controller_->projectionIsCurrent(projection))
         return;
+    const auto& adaptive = parameters_.runtime.adaptive;
+    if (adaptive.enabled && (!adaptive.startup_uwb || projection.global_pose_available))
+        publishTransform(projection, odom.header.stamp);
     if (projection.status != LocalizationStatus::Initializing) {
         publishPoseWithCovariance(projection, odom.header.stamp);
         publishOdometry(odom, projection);

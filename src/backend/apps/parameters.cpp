@@ -169,6 +169,45 @@ void ParameterReader::loadTracking() {
 
 /// 读取 INITIALIZING、SUSPECT 和 LOST 共用的恢复参数。
 void ParameterReader::loadRecovery() {
+    getParam("adaptive/enabled", parameters_.runtime.adaptive.enabled);
+    getParam("adaptive/voxel", parameters_.runtime.adaptive.voxel);
+    getParam("adaptive/minimum_distance", parameters_.runtime.adaptive.minimum_distance);
+    getParam("adaptive/min_revisit", parameters_.runtime.adaptive.min_revisit);
+    getParam("adaptive/max_novelty", parameters_.runtime.adaptive.max_novelty);
+    getParam("adaptive/verify_seconds", parameters_.runtime.adaptive.verify_seconds);
+    getParam("adaptive/verify_distance", parameters_.runtime.adaptive.verify_distance);
+    getParam("adaptive/min_success", parameters_.runtime.adaptive.min_success);
+    getParam("adaptive/translation_p95", parameters_.runtime.adaptive.translation_p95);
+    getParam("adaptive/rotation_p95_deg", parameters_.runtime.adaptive.rotation_p95_deg);
+    getParam("adaptive/min_frames", parameters_.runtime.adaptive.min_frames);
+    getParam("adaptive/regions", parameters_.runtime.adaptive.regions);
+    getParam("recovery/require_hint", parameters_.runtime.recovery.require_hint);
+    getParam("tracking/static_radius", parameters_.runtime.tracking.static_radius);
+    if (!std::isfinite(parameters_.runtime.tracking.static_radius) ||
+        parameters_.runtime.tracking.static_radius < 0.)
+        throw std::invalid_argument("invalid tracking.static_radius");
+    getParam("recovery/confirmations", parameters_.runtime.recovery.confirmations);
+    getParam("recovery/terminal_translation", parameters_.runtime.recovery.terminal_translation);
+    getParam("recovery/terminal_rotation_deg", parameters_.runtime.recovery.terminal_rotation_deg);
+    getParam("recovery/consensus_translation", parameters_.runtime.recovery.consensus_translation);
+    getParam("recovery/consensus_rotation_deg",
+             parameters_.runtime.recovery.consensus_rotation_deg);
+    getParam("recovery/ambiguity_margin", parameters_.runtime.relocalization.ambiguity_margin);
+    const auto& a = parameters_.runtime.adaptive;
+    const auto& g = parameters_.runtime.recovery;
+    auto positive = [](double v) { return std::isfinite(v) && v > 0.; };
+    auto fraction = [&](double v) { return positive(v) && v <= 1.; };
+    if (!positive(a.voxel) || !positive(a.minimum_distance) || a.min_frames < 3 ||
+        !fraction(a.min_revisit) || !fraction(a.max_novelty) || !positive(a.verify_seconds) ||
+        !positive(a.verify_distance) || !fraction(a.min_success) || !positive(a.translation_p95) ||
+        !positive(a.rotation_p95_deg) || a.regions.size() % 3 || g.confirmations < 1 ||
+        !positive(g.consensus_translation) || !positive(g.consensus_rotation_deg) ||
+        !(g.terminal_translation >= 0.) || !(g.terminal_rotation_deg >= 0.) ||
+        !(parameters_.runtime.relocalization.ambiguity_margin >= 0.))
+        throw std::invalid_argument("invalid adaptive/recovery gate configuration");
+    for (std::size_t i = 0; i < a.regions.size(); ++i)
+        if (!std::isfinite(a.regions[i]) || (i % 3 == 2 && !positive(a.regions[i])))
+            throw std::invalid_argument("adaptive.regions requires finite x,y,radius triples");
     getParam("recovery/period", parameters_.runtime.recovery.period);
     getParam("recovery/suspect_search_radius", parameters_.runtime.recovery.suspect_search_radius);
     getParam("recovery/lost_search_radius", parameters_.runtime.recovery.lost_search_radius);
@@ -257,6 +296,12 @@ void ParameterReader::loadOutputs() {
 
 /// 校验跨参数能力关系，并执行明确记录的安全覆盖。
 void ParameterReader::validateRelationships() {
+    if (parameters_.runtime.adaptive.enabled &&
+        (parameters_.input.frontend != "zlio" || parameters_.input.sensor_frame != "base_link" ||
+         parameters_.input.body_frame != "base_link" ||
+         !parameters_.runtime.uwb.T_sensor_body.isIdentity(1.e-12) ||
+         (parameters_.legacy.enabled && parameters_.legacy.publish_tf)))
+        throw std::invalid_argument("adaptive requires base_link input, identity common.body and no legacy TF");
     if (parameters_.runtime.prior_map_enabled && parameters_.maps.prior_directory.empty()) {
         throw std::invalid_argument("prior_map.enabled requires prior_map.directory");
     }

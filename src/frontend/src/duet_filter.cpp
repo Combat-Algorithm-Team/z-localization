@@ -45,7 +45,7 @@ ImuSegment JointFilter::predict(const Imu& left,const Imu& right,const Vec3& gra
     const Imu midpoint=interpolateImu(left,right,left.time+(right.time-left.time)/2);
     const Mat15 F=Mat15::Identity()+dt*dynamicsJacobian(state(),midpoint,gravity);
     auto segment=navigation_.predict(left,right,gravity,noise);
-    if(config_.enabled && !config_.fixed_lag) {
+    if(config_.joint()) {
         const Eigen::Matrix<double,15,6> cross=F*covariance_.topRightCorner<15,6>();
         covariance_.topLeftCorner<15,15>()=navigation_.covariance();
         covariance_.topRightCorner<15,6>()=cross; covariance_.bottomLeftCorner<6,15>()=cross.transpose();

@@ -35,7 +35,11 @@ Odometry::Odometry(Config config, InputBufferLimits limits)
       input_(config_, limits),
       initializer_(config_),
       filter_(config_.duet),
-      duet_(config_.duet.enabled && !config_.duet.fixed_lag ? std::make_unique<DuetRuntime>(config_):nullptr),
+      duet_(config_.duet.joint() ? std::make_unique<DuetRuntime>(config_):nullptr),
+      // Recovery accepts up to 0.5 s of acquisition and 0.5 s of delivery
+      // lag. This retention does not lengthen the observation or IMU window.
+      trajectory_history_(nanoseconds(std::max(config_.window.maximum_interval,
+                                               config_.duet.adaptive() ? 1. : 0.))),
       sampler_(config_.sampling),
       observations_(std::make_unique<Preparation>(config_)),
       map_(config_.map),
@@ -104,6 +108,29 @@ void Odometry::addScan(Scan scan) {
     if (!initialized_)
         tryInitialize();
 }
+// Probe only. Insufficient overlap or expired trajectory support keeps us on the
+// primary. The fixed transforms here match Preparation::project exactly.
+bool Odometry::secondaryConsistent(const Scan& probe) const {
+    if (!initialized_ || probe.empty() || probe.back().time > filter_.state().time)
+        return false;
+    auto segment = trajectory_.begin();
+    std::size_t inliers = 0;
+    const Mat3 covariance = Mat3::Identity() * std::pow(config_.map.range_sigma, 2);
+    for (const auto& p : probe) {
+        const double range = p.position.norm();
+        if (p.sensor != 1 || !std::isfinite(range) || range < config_.minimum_range ||
+            range > config_.maximum_range)
+            continue;
+        while (segment != trajectory_.end() && segment->end().time < p.time) ++segment;
+        if (segment == trajectory_.end() || segment->start().time > p.time) continue;
+        const Vec3 body = config_.body_from_lidar.apply(
+            config_.duet.primary_from_secondary.apply(p.position));
+        const auto match = map_.match(segment->at(p.time).apply(body), covariance);
+        if (match && std::abs(match->residual) <= .08) ++inliers;
+    }
+    return inliers >= 16 && 5 * inliers >= probe.size();
+}
+
 /// 返回已提交后验或启动边界的时间。
 std::optional<Time> Odometry::posteriorWatermark() const {
     return initialized_ ? std::optional<Time>(filter_.state().time) : input_.startupBoundary();
@@ -115,7 +142,7 @@ void Odometry::acceptInitialization(const InitializationResult& result, Time end
     filter_.reset(result.estimate.state, result.estimate.covariance);
     gravity_ = result.gravity;
     map_.insert(result.map);
-    if (config_.duet.fixed_lag) lag_seed_ = result.map;
+    if (config_.duet.smooth()) lag_seed_ = result.map;
     if(duet_) duet_->seed(result.map,end);
     initialized_ = true;
     initialization_time_ = end;
@@ -226,7 +253,7 @@ FrameResult Odometry::process(Time end) {
                                             curvature, config_.window);
     }
     FrameResult result;
-    if (config_.duet.fixed_lag) {
+    if (config_.duet.smooth()) {
         auto& packet = result.lag_packet.emplace();
         packet.begin = observation_begin;
         packet.endpoint = filter_.estimate();
@@ -247,7 +274,7 @@ FrameResult Odometry::process(Time end) {
             if (p.time<=observation_begin) continue;
             const auto sensor = p.sensor;
             const auto n = result.duet_points[sensor];
-            const auto budget = std::min<std::size_t>(128,n);
+            const auto budget = std::min<std::size_t>(config_.duet.profile != DualProfile::Legacy ? 256 : 128,n);
             const auto i = seen[sensor]++;
             if ((i+1)*budget/n == i*budget/n) continue;
             if (sensor) p.position = config_.duet.primary_from_secondary.apply(p.position);
@@ -259,9 +286,14 @@ FrameResult Odometry::process(Time end) {
         next_interval = config_.window.minimum_interval;
         result.secondary_extrinsic = config_.duet.primary_from_secondary;
     }
+    if (config_.duet.race()) {
+        // Same 15D update and schedule as mapping, without a lag packet or a 21D solve.
+        next_interval = config_.window.minimum_interval;
+        for (const auto& w : input_.points(end))
+            if (w.point.time > observation_begin) ++result.duet_points[w.point.sensor];
+    }
     input_.advance(end, next_interval);
-    const Time oldest = end - nanoseconds(config_.window.maximum_interval);
-    trajectory_.discardBefore(oldest);
+    trajectory_.discardBefore(end - trajectory_history_);
     result.estimate = filter_.estimate();
     result.angular_velocity = input_.imus().at(end).angular_velocity;
     result.begin = observation_begin;

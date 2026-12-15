@@ -1,6 +1,6 @@
 """统一启动 Z-LIO 双雷达前端、定位后端及可选的 Livox 驱动。"""
 
-from launch import LaunchDescription
+from launch import LaunchDescription, Substitution
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -8,17 +8,46 @@ from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
 
 
+class ProfileConfig(Substitution):
+    def __init__(self, legacy, adaptive):
+        super().__init__()
+        self.names = legacy, adaptive
+
+    def perform(self, context):
+        return self.names[LaunchConfiguration('dual_profile').perform(context) == 'adaptive']
+
+
+class FrontendProfile(Substitution):
+    def perform(self, context):
+        profile = LaunchConfiguration('dual_profile').perform(context)
+        prior = LaunchConfiguration('prior_map').perform(context)
+        return 'race' if profile == 'adaptive' and prior else profile
+
+
+class FrontendBody(Substitution):
+    def perform(self, context):
+        if LaunchConfiguration('dual_profile').perform(context) == 'adaptive':
+            return 'base_link'
+        return LaunchConfiguration('body_frame').perform(context)
+
+
 def generate_launch_description():
     """声明公共入口参数，并分别传给前端和后端启动文件。"""
     frontend = FindPackageShare('frontend')
     backend = FindPackageShare('backend')
     defaults = {
-        'frontend_config': PathJoinSubstitution([frontend, 'config', 'lio.yaml']),
-        'backend_config': PathJoinSubstitution([backend, 'config', 'backend.yaml']),
+        'dual_profile': 'legacy',
+        'frontend_config': PathJoinSubstitution([
+            frontend, 'config', ProfileConfig('lio.yaml', 'lio_tmnt.yaml')]),
+        'backend_config': PathJoinSubstitution([
+            backend, 'config', ProfileConfig('backend.yaml', 'backend_rm_adaptive.yaml')]),
         'driver': 'false',
+        'use_uwb': 'false',
         'input_type': 'pointcloud2',
         'lidar_topic': '/livox/lidar',
         'secondary_lidar_topic': '/livox/lidar2',
+        'secondary_timeout': '0.25',
+        'secondary_recovery_packets': '3',
         'point_time_field': 'offset_time',
         'point_time_scale': '1e-9',
         'point_time_absolute': 'false',
@@ -55,6 +84,8 @@ def generate_launch_description():
                 ),
                 launch_arguments={
                     'config': args['frontend_config'],
+                    'dual_profile': FrontendProfile(),
+                    'body_frame': FrontendBody(),
                     **{
                         key: args[key]
                         for key in (
@@ -65,7 +96,8 @@ def generate_launch_description():
                             'point_time_scale',
                             'point_time_absolute',
                             'world_frame',
-                            'body_frame',
+                            'secondary_timeout',
+                            'secondary_recovery_packets',
                             'publish_tf',
                             'imu_topic',
                             'imu_acceleration_scale',
@@ -83,7 +115,7 @@ def generate_launch_description():
                 ),
                 launch_arguments={
                     'config_file': args['backend_config'],
-                    **{key: args[key] for key in ('use_sim_time', 'mode', 'prior_map', 'rviz')}
+                    **{key: args[key] for key in ('use_sim_time', 'mode', 'prior_map', 'rviz', 'dual_profile', 'use_uwb')}
                 }.items()
             )
         ]

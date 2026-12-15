@@ -440,6 +440,7 @@ void Localization::commitFrontendResetBoundaryLocked(const FrontendResetReply& r
     const auto target_epoch = reply.transaction.target_epoch;
     pending_epoch_anchor_ = std::monostate{};
     active_epoch_ = target_epoch;
+    resetStartupLocked();
     poses_.resetEpoch(target_epoch);
     const bool completed = reply.outcome == FrontendResetOutcome::Completed;
     if (config_.prior_map_enabled || (frontend_status_ == FrontendStatus::Failed && !completed)) {

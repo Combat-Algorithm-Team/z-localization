@@ -32,6 +32,7 @@
 #include <std_msgs/msg/string.hpp>
 #include "ros.hpp"
 #include "zlio/odometry.hpp"
+#include "zlio/recent_frame.hpp"
 #include "zlio/prediction.hpp"
 
 namespace zlio::ros {
@@ -73,7 +74,8 @@ private:
     /// 解码 PointCloud2 并转交输入队列。
     void onCloud(sensor_msgs::msg::PointCloud2::ConstSharedPtr message, std::uint8_t sensor = 0);
     /// 解码 Livox 原始回波并转交输入队列。
-    void onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr message);
+    void onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr message,
+                 std::uint8_t sensor = 0);
     /// 关闭新准入并排空已接受输入。
     void requestStop();
     /// 锁存普通输入失败，取消待处理事件并禁止自动重试。
@@ -108,10 +110,19 @@ private:
     void publishSession();
 
     std::string secondary_topic_;
+    double secondary_timeout_ = .25;
+    std::size_t secondary_recovery_packets_ = 3;
+    // Estimator thread only. Recreated on every new input session.
+    std::optional<AdaptiveInput> adaptive_input_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr secondary_sub_;
     rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr extrinsic_pub_;
     rclcpp::Publisher<std_msgs::msg::String>::SharedPtr duet_status_pub_;
     Config config_;
+    std::atomic<bool> freeze_requested_{false};
+    bool frozen_ = false;  // estimator thread, after publishing the last lag frame
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr freeze_sub_;
+    RecentFrame recent_;
+    void publishRecent(bool flush);
     InputBufferLimits input_limits_;
     std::size_t maximum_queue_events_ = 8192;
     std::unique_ptr<Odometry> odometry_;
@@ -119,6 +130,12 @@ private:
     std::unique_ptr<InputQueue> queue_;
     std::unique_ptr<PointCloudDecoder> decoder_;
     OutputFrames frames_;
+    std::optional<BaseOutput> base_output_;
+    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr body_cloud_, odom_cloud_;
+    nav_msgs::msg::Odometry outputOdometry(const Estimate&, const Vec3&) const;
+    sensor_msgs::msg::PointCloud2 outputCloud(const std::vector<Vec3>&,
+                                              const std_msgs::msg::Header&) const;
+    void publishCurrentCloud(const FrameResult&, const std_msgs::msg::Header&);
     PointCloudFormat cloud_format_;
     std::string lidar_topic_, imu_topic_, input_type_, reset_mode_;
     bool livox_timebase_ = true;
@@ -147,7 +164,7 @@ private:
 
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
-    rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr livox_sub_;
+    rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr livox_sub_, secondary_livox_sub_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_, posterior_pub_;
     rclcpp::Publisher<localization_interfaces::msg::FrontendFrame>::SharedPtr frame_pub_;
     rclcpp::Publisher<localization_interfaces::msg::FrontendOdometry>::SharedPtr prediction_pub_;

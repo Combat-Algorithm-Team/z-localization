@@ -35,6 +35,47 @@ Scan roomScan(Time begin, Time end, bool float_coordinates = false, bool isolate
     return scan;
 }
 
+TEST(AdaptiveOdometry, RecoveryProbeChecksTimeAndFixedExtrinsicAgainstThePrimaryMap) {
+    Config config;
+    config.duet.enabled = true;
+    config.duet.profile = DualProfile::Adaptive;
+    config.duet.primary_from_secondary.position = Vec3(.1, -.25, .02);
+    config.window.maximum_interval = .06;
+    config.window.minimum_interval = .02;
+    config.association_threads = 1;
+    config.initialization.optimization.thread_count = 1;
+    Odometry odometry(config);
+    int processed = 0;
+    for (int step = 1; step <= 400; ++step) {
+        Imu imu;
+        imu.time = nanoseconds(1.) + step * nanoseconds(.01);
+        imu.acceleration.z() = config.gravity;
+        odometry.addImu(imu);
+        if (step % 10) continue;
+        auto scan = roomScan(imu.time - nanoseconds(.1), imu.time);
+        odometry.addScan(scan);
+        if (odometry.processAvailable().empty()) continue;
+        if (++processed == 1) odometry.freezeMapping();
+        if (processed < 3) continue;
+        for (auto& p : scan) {
+            p.sensor = 1;
+            p.position = config.duet.primary_from_secondary.inverseApply(p.position);
+        }
+        EXPECT_TRUE(odometry.secondaryConsistent(scan));
+        auto shifted = scan;
+        for (auto& p : shifted) p.position += Vec3::Constant(5.);
+        EXPECT_FALSE(odometry.secondaryConsistent(shifted));
+        // A valid secondary with 90 ms phase offset falls outside the 60 ms
+        // normal observation window even though the timing guard accepts it.
+        for (auto& p : scan) p.time -= nanoseconds(.09);
+        EXPECT_TRUE(odometry.secondaryConsistent(scan));
+        for (auto& p : scan) p.time -= nanoseconds(1.);
+        EXPECT_FALSE(odometry.secondaryConsistent(scan));
+        return;
+    }
+    FAIL() << "no primary-only update after startup";
+}
+
 class StationaryMapping : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
 
 /// 连续静止观测在完成初始化后保持有限后验及有效雷达更新。

@@ -382,13 +382,31 @@ void validateMap(const MapConfig& map) {
 }  // namespace
 
 /// 加载并规范化 YAML 算法配置。
-Config loadConfig(const std::string& path) {
+Config loadConfig(const std::string& path, Pose* base_from_primary) {
     try {
         const auto root = YAML::LoadFile(path);
-        checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window", "duet"});
+        checkKeys(root, {"sensor", "initialization", "filter", "map", "sampling", "window", "duet", "base_from_primary"});
         require(root, "sensor", "sensor");
         Config config;
         readSensor(root["sensor"], config);
+        // 输出层独立读取机械外参，不存入滤波器 Config。
+        if (base_from_primary) {
+            require(root, "base_from_primary", "base_from_primary");
+            const auto b = root["base_from_primary"];
+            checkKeys(b, {"translation", "rotation_xyzw"});
+            require(b, "translation", "base_from_primary.translation");
+            require(b, "rotation_xyzw", "base_from_primary.rotation_xyzw");
+            std::array<double, 3> t{};
+            std::array<double, 4> q{};
+            read(b, "translation", t);
+            read(b, "rotation_xyzw", q);
+            base_from_primary->position = Eigen::Map<Vec3>(t.data());
+            base_from_primary->rotation = Eigen::Quaterniond(q[3], q[0], q[1], q[2]);
+            if (!base_from_primary->position.allFinite() ||
+                !(std::abs(base_from_primary->rotation.norm() - 1.) < .01))
+                throw std::invalid_argument("invalid base_from_primary SE(3)");
+            base_from_primary->rotation.normalize();
+        }
         const auto d=root["duet"];
         checkKeys(d,{"enabled","fixed_lag","rotation_xyzw","translation","rotation_std","translation_std","history_seconds","maximum_history_points_per_sensor"});
         if(d) {
@@ -433,6 +451,8 @@ Config normalizeConfig(Config config) {
 /// 校验算法参数、坐标变换与资源设置。
 void validateConfig(const Config& config) {
     const auto& d=config.duet;
+    if (d.profile != DualProfile::Legacy && !d.enabled)
+        throw std::invalid_argument("mapping/race profiles require dual input");
     if (d.fixed_lag && !d.enabled) throw std::invalid_argument("fixed_lag requires dual input");
     positive(d.rotation_std,"duet.rotation_std"); positive(d.translation_std,"duet.translation_std");
     positive(d.history_seconds,"duet.history_seconds");

@@ -29,6 +29,16 @@ struct OutputFrames {
     std::string world = "odom", body = "imu";
 };
 
+/// 只在输出边界使用。初始化后保持不变，原始 Estimate、滑窗和去畸变仍在 IMU 系。
+struct BaseOutput {
+    Pose imu_from_base;
+    Pose odom_from_world;
+    void configure(const Pose& imu_from_primary, const Pose& base_from_primary);
+    void initialize(const Pose& first_world_from_imu);
+    Pose pose(const Pose& world_from_imu) const;
+    void convert(nav_msgs::msg::Odometry& output, const Pose& world_from_imu) const;
+};
+
 /// 按明确字段格式解码 PointCloud2 回波。
 class PointCloudDecoder {
 public:
@@ -54,6 +64,7 @@ nav_msgs::msg::Odometry makeOdometryMessage(const Estimate& estimate, const Vec3
 /// 根据已去畸变的机体系点构造 XYZ 点云，沿用后验的时间戳。
 sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& points,
                                                     const std_msgs::msg::Header& header,
-                                                    const std::string& body_frame);
+                                                    const std::string& body_frame,
+                                                    const Pose* imu_from_base = nullptr);
 
 }  // namespace zlio::ros

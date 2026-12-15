@@ -183,3 +183,8 @@ duet:
     translation_std: 0.02
     history_seconds: 10.0
     maximum_history_points_per_sensor: 30000
+
+# Adaptive 输出层专用 T_base_primary。仅为合成示例，实机换成此支架的六自由度标定。
+base_from_primary:
+    rotation_xyzw: [0, 0, 0, 1]
+    translation: [0.15, 0.1, 0.2]

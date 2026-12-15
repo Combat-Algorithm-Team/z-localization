@@ -83,6 +83,9 @@ private:
     /// 更新 map 系传感器位姿与协方差，不可信时清零速度并放大不确定度。
     void publishOdometry(const nav_msgs::msg::Odometry& input,
                          const LocalizationProjection& projection);
+    /// 同一发布锁内合并预测与滞后子图，避免将新的校正回填到旧时刻。
+    bool publishTransform(const LocalizationProjection& projection,
+                          const builtin_interfaces::msg::Time& stamp);
     /// 发布允许推进的 map → odom TF 及同版本定位状态。
     void publishProjection(const LocalizationProjection& projection,
                            const builtin_interfaces::msg::Time& stamp);
@@ -148,6 +151,8 @@ private:
     /// 串行化状态发布与投影最终复核，使消费者看到全序关系：旧投影要么在状态
     /// 转移前发布，要么在转移后被丢弃。
     std::mutex publication_mutex_;
+    std::uint64_t last_tf_epoch_ = 0;
+    std::int64_t last_tf_stamp_ns_ = 0;
     nav_msgs::msg::Path legacy_path_;
     Eigen::Vector3d last_visualized_body_position_ = Eigen::Vector3d::Zero();
     rclcpp::Time last_legacy_path_stamp_{0, 0, RCL_ROS_TIME};

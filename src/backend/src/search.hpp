@@ -61,6 +61,7 @@ struct CandidateVerificationResult {
     double best_failed_residual_score = std::numeric_limits<double>::max();
     ObservabilityQuality best_failed_quality;
     RelocalizationBest best;
+    std::vector<RelocalizationBest> alternatives;
 };
 
 class Search {
@@ -172,6 +173,7 @@ private:
     std::vector<int> subset_;
     std::vector<LoopCandidate> candidates_;
     RelocalizationBest best_;
+    std::vector<RelocalizationBest> alternatives_;
 };
 
 }  // namespace backend::relocalization_detail

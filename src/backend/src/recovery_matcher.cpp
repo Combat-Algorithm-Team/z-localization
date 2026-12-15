@@ -101,6 +101,14 @@ bool RecoveryMatcher::match(const RecoveryWork& work,
 RecoveryResult RecoveryMatcher::compute(const RecoveryWork& work) {
     RecoveryResult result;
     // 显式责任链：完整启动提示 → UWB 位置先验 → 描述子；每个分支仍调用同一匹配器。
+    if (config_.recovery.confirmations > 1 &&
+        work.source_evidence.disposition != ObservationDisposition::Measurement) {
+        if (work.source_evidence.disposition == ObservationDisposition::ModelInvalid) {
+            result.outcome = RecoveryOutcome::Failed;
+            result.source = work.source_evidence.reason;
+        }
+        return result;
+    }
     if (work.startup_hint_prior) {
         if (match(work, &*work.startup_hint_prior, result)) {
             result.outcome = RecoveryOutcome::Matched;
@@ -131,6 +139,24 @@ RecoveryResult RecoveryMatcher::compute(const RecoveryWork& work) {
         result.outcome = RecoveryOutcome::Matched;
         result.source = "UWB + scan-to-map";
         return result;
+    }
+    if (work.identity.status == LocalizationStatus::Suspect &&
+        config_.recovery.terminal_translation > 0.) {
+        RelocalizationPositionPrior local;
+        local.source = "odometry";
+        local.use_z = true;
+        local.map_point = work.predicted_map_pose.block<3, 1>(0, 3);
+        local.runtime_sensor_point.setZero();
+        local.R_yawless_sensor = work.predicted_map_pose.block<3, 3>(0, 0);
+        local.yaw_seed_rad = 0.;
+        local.allow_yaw_sweep_fallback = false;
+        local.search_radius = config_.recovery.suspect_search_radius;
+        local.max_candidates = config_.relocalization.relocalization_max_candidates;
+        if (match(work, &local, result)) {
+            result.outcome = RecoveryOutcome::Matched;
+            result.source = "propagated odometry + scan-to-map";
+            return result;
+        }
     }
     if (match(work, nullptr, result)) {
         result.outcome = RecoveryOutcome::Matched;

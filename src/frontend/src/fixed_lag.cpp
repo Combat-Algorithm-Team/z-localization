@@ -351,6 +351,9 @@ void FixedLag::retire(LagOutput& out, bool force) {
             const Vec3 body = out.frozen.state.pose.inverseApply(world);
             if (occupied.insert(voxelKey(body,.10)).second) out.cloud.push_back(body);
         }
+        // Adaptive keeps the global odometry gauge raw throughout. Geometry above
+        // is still expressed at the smoothed physical sensor, not a world cloud.
+        if (config_.duet.adaptive()) out.frozen = oldest.initial;
         frozen_points_.clear();
         frozen_count_ = 0;
     }

@@ -64,6 +64,8 @@ void LocalizationNode::configureZlioInputs(std::uint64_t subscription_epoch) {
                 }
                 if (!frontend_.acceptIdentity(m->instance_id, m->epoch, m->sequence))
                     return;
+                adaptive_epoch_=m->epoch;
+                adaptive_instance_=m->instance_id;
                 // 别名 shared_ptr 共享原消息所有权，不重新同步或复制两路观测。
                 frameCallback(nav_msgs::msg::Odometry::ConstSharedPtr(m, &m->odometry),
                               sensor_msgs::msg::PointCloud2::ConstSharedPtr(m, &m->cloud),

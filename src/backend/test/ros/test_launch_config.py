@@ -87,3 +87,62 @@ def test_localization_visualization_selects_backend_and_rviz_actions(tmp_path):
     executables = [perform_substitutions(context, normalize_to_list_of_substitutions(
         action.node_executable)) for action in actions]
     assert executables == ['backend_node', 'rviz2']
+
+
+def test_dual_profiles_do_not_reuse_a_legacy_prior_or_enable_uwb(tmp_path):
+    params = {'prior_map': {'enabled': True, 'directory': '/old'}, 'uwb': {'enabled': True}}
+    backend_launch.apply_dual_profile(params, 'legacy', '')
+    assert params['prior_map']['enabled'] and params['uwb']['enabled']
+    backend_launch.apply_dual_profile(params, 'mapping', '')
+    assert params['prior_map'] == {'enabled': False, 'directory': ''}
+    assert params['loop']['enabled'] and params['trajectory']['save_on_shutdown']
+    assert not params['uwb']['enabled'] and params['graph']['fixed_lag_seconds'] == 0
+    with pytest.raises(ValueError):
+        backend_launch.apply_dual_profile(params, 'race', str(tmp_path))
+    (tmp_path / 'keyframes.txt').touch()
+    (tmp_path / 'clouds').mkdir()
+    backend_launch.apply_dual_profile(params, 'race', str(tmp_path))
+    assert params['prior_map'] == {'enabled': True, 'directory': str(tmp_path)}
+    assert not params['loop']['enabled'] and not params['trajectory']['save_on_shutdown']
+    assert params['tracking']['correction_period'] == .15
+    assert params['trajectory']['keyframe']['max_interval'] == .15
+    assert params['graph']['fixed_lag_seconds'] == 0.
+    assert not params['recovery']['automatic_when_lost']
+    assert params['recovery']['suspect_search_radius'] == 3.0
+
+
+@pytest.mark.parametrize('profile', ['race', 'typo'])
+def test_dual_invalid_profile_or_missing_explicit_prior_aborts_launch(tmp_path, profile):
+    config = tmp_path / 'configuration.yaml'
+    config.write_text('{}\n', encoding='utf-8')
+    with pytest.raises(ValueError):
+        launch_actions(config, dual_profile=profile)
+
+
+def test_adaptive_chooses_a_single_authority(tmp_path):
+    p = {}
+    backend_launch.apply_dual_profile(p, 'adaptive', '')
+    assert p['adaptive']['enabled'] and not p['prior_map']['enabled']
+    assert p['loop']['enabled'] and not p['trajectory']['save_on_shutdown']
+    assert p['recovery']['confirmations'] == 2
+    (tmp_path / 'keyframes.txt').touch()
+    (tmp_path / 'clouds').mkdir()
+    p = {}
+    backend_launch.apply_dual_profile(p, 'adaptive', str(tmp_path))
+    assert not p['adaptive']['enabled'] and not p['loop']['enabled']
+    assert p['prior_map']['enabled'] and p['recovery']['require_hint']
+    assert p['recovery']['terminal_translation'] == .4
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_startup_uwb_has_one_body_output_and_no_continuous_factors(enabled):
+    p = {'uwb': {'enabled': True, 'use_z': True}, 'common': {'body': {'offset': {'x': 10.}}}}
+    backend_launch.apply_dual_profile(p, 'adaptive', '', enabled)
+    assert p['startup_uwb']['enabled'] is enabled
+    assert not p['uwb']['enabled'] and not p['uwb']['use_z']
+    assert not p['output']['legacy']['publish_tf']
+    assert p['common']['sensor_frame'] == p['common']['body']['frame'] == 'base_link'
+    assert p['common']['body']['offset']['x'] == 0.
+    for profile, prior in [('legacy', ''), ('mapping', ''), ('adaptive', '/prior')]:
+        with pytest.raises(ValueError):
+            backend_launch.apply_dual_profile({}, profile, prior, True)

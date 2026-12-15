@@ -14,6 +14,21 @@ add_launch_test(test_dual_pipeline.py TARGET bringup_dual_pipeline_test TIMEOUT 
 set_tests_properties(bringup_dual_pipeline_test PROPERTIES
     ENVIRONMENT "ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_logs")
 
+add_launch_test(test_dual_pipeline.py TARGET bringup_dual_livox_test TIMEOUT 150
+    LABELS "ros;integration;dual")
+set_tests_properties(bringup_dual_livox_test PROPERTIES
+    ENVIRONMENT "ZLIO_TEST_CUSTOM=1;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_logs")
+
+add_launch_test(test_dual_pipeline.py TARGET bringup_adaptive_base_test TIMEOUT 150
+    LABELS "ros;integration;dual")
+set_tests_properties(bringup_adaptive_base_test PROPERTIES
+    ENVIRONMENT "ZLIO_TEST_ADAPTIVE=1;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_logs")
+
+add_launch_test(test_dual_pipeline.py TARGET bringup_adaptive_livox_test TIMEOUT 150
+    LABELS "ros;integration;dual")
+set_tests_properties(bringup_adaptive_livox_test PROPERTIES
+    ENVIRONMENT "ZLIO_TEST_CUSTOM=1;ZLIO_TEST_ADAPTIVE=1;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_logs")
+
 # pytest 和动态导入的 launch 文件不在源码树生成字节码。
 get_property(package_tests DIRECTORY PROPERTY TESTS)
 set_property(TEST ${package_tests} APPEND PROPERTY ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")

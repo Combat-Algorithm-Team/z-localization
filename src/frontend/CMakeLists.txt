@@ -95,6 +95,7 @@ set(ZLIO_PUBLIC_HEADERS
     include/zlio/map.hpp
     include/zlio/observation.hpp
     include/zlio/odometry.hpp
+    include/zlio/recent_frame.hpp
     include/zlio/plane.hpp
     include/zlio/prediction.hpp
     include/zlio/sampling.hpp
@@ -106,7 +107,7 @@ set(ZLIO_PUBLIC_HEADERS
 )
 install(FILES ${ZLIO_PUBLIC_HEADERS} DESTINATION include/zlio)
 install(FILES ../../LICENSE DESTINATION share/${PROJECT_NAME})
-install(FILES ../../config/lio.yaml DESTINATION share/${PROJECT_NAME}/config)
+install(FILES ../../config/lio.yaml ../../config/lio_tmnt.yaml DESTINATION share/${PROJECT_NAME}/config)
 install(EXPORT zlioTargets NAMESPACE zlio:: DESTINATION share/zlio/cmake)
 
 localization_enable_warnings()

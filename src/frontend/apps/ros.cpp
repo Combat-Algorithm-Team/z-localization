@@ -84,10 +84,58 @@ nav_msgs::msg::Odometry makeOdometryMessage(const Estimate& estimate, const Vec3
     return output;
 }
 
+void BaseOutput::configure(const Pose& imu_from_primary, const Pose& base_from_primary) {
+    imu_from_base.rotation = imu_from_primary.rotation * base_from_primary.rotation.conjugate();
+    imu_from_base.position = imu_from_primary.position -
+                             imu_from_base.rotation * base_from_primary.position;
+}
+
+void BaseOutput::initialize(const Pose& first) {
+    const Vec3 forward = first.rotation * (imu_from_base.rotation * Vec3::UnitX());
+    if (forward.head<2>().norm() < 1.e-6)
+        throw std::invalid_argument("base_link forward axis has no horizontal projection");
+    const double yaw = std::atan2(forward.y(), forward.x());
+    odom_from_world.rotation = Eigen::AngleAxisd(-yaw, Vec3::UnitZ());
+    odom_from_world.position = -(odom_from_world.rotation * first.apply(imu_from_base.position));
+}
+
+Pose BaseOutput::pose(const Pose& raw) const {
+    return {(odom_from_world.rotation * raw.rotation * imu_from_base.rotation).normalized(),
+            odom_from_world.apply(raw.apply(imu_from_base.position))};
+}
+
+void BaseOutput::convert(nav_msgs::msg::Odometry& out, const Pose& raw) const {
+    const auto base = pose(raw);
+    const auto set = [](auto& v, const Vec3& a) { v.x = a.x(); v.y = a.y(); v.z = a.z(); };
+    set(out.pose.pose.position, base.position);
+    set(out.pose.pose.orientation, base.rotation.vec());
+    out.pose.pose.orientation.w = base.rotation.w();
+    const Mat3 R = odom_from_world.rotation.toRotationMatrix();
+    const Mat3 B = imu_from_base.rotation.conjugate().toRotationMatrix();
+    const Vec3& arm = imu_from_base.position;
+    auto& v = out.twist.twist.linear;
+    auto& w = out.twist.twist.angular;
+    const Vec3 omega(w.x, w.y, w.z);
+    set(v, B * (Vec3(v.x, v.y, v.z) + omega.cross(arm)));
+    set(w, B * omega);
+    // pose 的误差在父系表达，twist 在子系表达。两个雅可比均含杆臂和交叉项。
+    Mat6 J = Mat6::Zero();
+    J.topLeftCorner<3, 3>() = J.bottomRightCorner<3, 3>() = R;
+    J.topRightCorner<3, 3>() = -R * skew(raw.rotation * arm);
+    using RowMajor6 = Eigen::Matrix<double, 6, 6, Eigen::RowMajor>;
+    Eigen::Map<RowMajor6> pose_cov(out.pose.covariance.data());
+    pose_cov = (J * pose_cov * J.transpose()).eval();
+    J.topLeftCorner<3, 3>() = J.bottomRightCorner<3, 3>() = B;
+    J.topRightCorner<3, 3>() = -B * skew(arm);
+    Eigen::Map<RowMajor6> twist_cov(out.twist.covariance.data());
+    twist_cov = (J * twist_cov * J.transpose()).eval();
+}
+
 /// 以原输入次序编码已去畸变点，保留后验时刻并指定机体坐标系。
 sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& points,
                                                     const std_msgs::msg::Header& header,
-                                                    const std::string& body_frame) {
+                                                    const std::string& body_frame,
+                                                    const Pose* imu_from_base) {
     sensor_msgs::msg::PointCloud2 cloud;
     cloud.header = header;
     cloud.header.frame_id = body_frame;
@@ -95,7 +143,8 @@ sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& poi
     modifier.setPointCloud2FieldsByString(1, "xyz");
     modifier.resize(points.size());
     sensor_msgs::PointCloud2Iterator<float> x(cloud, "x"), y(cloud, "y"), z(cloud, "z");
-    for (const Vec3& point : points) {
+    for (const Vec3& raw : points) {
+        const Vec3 point = imu_from_base ? imu_from_base->inverseApply(raw) : raw;
         *x = point.x();
         *y = point.y();
         *z = point.z();

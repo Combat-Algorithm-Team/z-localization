@@ -79,6 +79,15 @@ Localization::Localization(KeyframeMap& trajectory, KeyframeMap& prior_map,
       recovery_({config_.recovery, config_.relocalization, config_.registration_debug_enabled},
                 prior_map_, descriptor_, target_cache_),
       loop_cycle_({config_.loop, config_.relocalization.point_to_plane_config}) {
+    if (config_.adaptive.startup_uwb &&
+        (!config_.adaptive.enabled || !config_.adaptive.alignment.valid() ||
+         config_.adaptive.alignment.min_pairs > 120 || config_.startup_hint.T_map_sensor))
+        throw std::invalid_argument("invalid startup_uwb config or incompatible startup hint");
+    if (config_.adaptive.enabled && (!config_.loop.enabled || config_.prior_map_enabled ||
+        config_.uwb.enabled || config_.tracking.source.min_frames!=1))
+        throw std::invalid_argument("adaptive requires mapping, loop, single-window tracking and no continuous UWB factors");
+    if (config_.prior_map_enabled && config_.recovery.require_hint && !config_.startup_hint.T_map_sensor)
+        throw std::invalid_argument("Race requires startup_hint.enabled and approximate map pose; use recovery.require_hint=false only for explicit blind tests");
     for (const ConfigOverride& override : effective_config.overrides) {
         BACKEND_WARN_STREAM("configuration override: " << override.field
                                                        << " requested=" << override.requested
@@ -117,6 +126,7 @@ Localization::Localization(KeyframeMap& trajectory, KeyframeMap& prior_map,
                             << config_.uwb.time_offset_seconds
                             << "s (raw header stamps still own ordering and deduplication)");
     }
+    resetStartupLocked();
     publishOutputViewLocked();
 }
 
@@ -138,6 +148,7 @@ void Localization::isolateEstimatorFailureLocked(const std::string& reason) {
     // 运行轨迹与描述子共同重新编号，先验地图保持独立生命周期。
     graph_.reset(config_.graph);
     trajectory_.clear();
+    resetStartupLocked();
     if (config_.loop.enabled)
         descriptor_.clear();
     frames_.invalidate();
@@ -177,7 +188,10 @@ bool Localization::tryStartCycle(const Timestamp& now, const double target_perio
 void Localization::initialize() {
     withOutputCommit([&] {
         next_epoch_seed_.reset();
-        if (config_.startup_hint.T_map_sensor)
+        confirmation_.reset();
+        if (config_.startup_hint.T_map_sensor && config_.startup_hint.odom_origin)
+            next_epoch_seed_ = EpochSeed{EpochTransform{*config_.startup_hint.T_map_sensor,Timestamp()}, false, {}};
+        else if (config_.startup_hint.T_map_sensor)
             next_epoch_seed_ = EpochSeed{*config_.startup_hint.T_map_sensor, false, {}};
         pending_epoch_anchor_ = std::monostate{};
         reset_coordinator_.clearRuntimeState();
@@ -187,6 +201,7 @@ void Localization::initialize() {
         stationary_reset_ = false;
         odometry_connected_ = !config_.prior_map_enabled && !config_.uwb.enabled;
         active_epoch_ = 0;
+        resetStartupLocked();
         poses_.initialize();
         next_manual_relocalization_request_id_ = 0;
         clearManualRelocalizationRequestLocked();
@@ -231,7 +246,8 @@ void Localization::beginSuspectRecoveryLocked() {
 
 /// 为无先验地图的首个可信同步帧选择全局规范原因，并提交定位状态。
 bool Localization::startTrajectoryLocked(const FrontendFrame& frame, bool applied_trusted_seed) {
-    const char* startup_reason = "front-end trajectory started with map=odom";
+    const char* startup_reason = config_.adaptive.startup_uwb
+        ? "local trajectory started" : "front-end trajectory started with map=odom";
     if (applied_trusted_seed) {
         startup_reason = "front-end epoch resumed from trusted map anchor";
     } else if (config_.startup_hint.T_map_sensor.has_value() && frame.epoch == 0) {
@@ -378,6 +394,8 @@ void Localization::runMaintenanceCycle() {
         execute(&Localization::captureTracking, tracking_);
     if (config_.loop.enabled)
         execute(&Localization::captureLoop, loop_cycle_);
+    advanceStartup();
+    advanceAdaptive();
 }
 /// 接收新的 UWB 物理解，拒绝无效时间及传输重发。
 bool Localization::ingestUwbPosition(const double timestamp,

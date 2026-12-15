@@ -34,8 +34,12 @@ bool saveMapCloud(const std::string& path, const std::vector<Keyframe>& frames, 
 /// 从轨迹取得一致快照，完成全部写入后替换目标地图。
 bool saveMapBundle(const std::string& directory, const KeyframeMap& trajectory,
                    const PlaceDescriptor& descriptor, const BundleOptions& options) {
+    return saveMapBundle(directory, trajectory.snapshot(), descriptor, options);
+}
+
+bool saveMapBundle(const std::string& directory, const std::vector<Keyframe>& frames,
+                   const PlaceDescriptor& descriptor, const BundleOptions& options) {
     try {
-        const auto frames = trajectory.snapshot();
         if (frames.empty())
             return false;
         DirectoryTransaction output(directory, DirectoryTransaction::Policy::Replace);

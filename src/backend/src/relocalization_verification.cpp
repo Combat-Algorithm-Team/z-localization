@@ -278,6 +278,10 @@ CandidateVerificationResult Search::runCandidateVerification(
         if (!result.success) {
             continue;
         }
+        if (config_.ambiguity_margin > 0.) {
+            out.alternatives.emplace_back();
+            recordIfBest(out.alternatives.back(), input, entry, result);
+        }
         recordIfBest(out.best, input, entry, result);
     }
 
@@ -317,6 +321,8 @@ bool Search::runCandidateSet(const std::vector<CandidateVerificationInput>& inpu
         if (!result.best.found) {
             continue;
         }
+        alternatives_.insert(alternatives_.end(), result.alternatives.begin(),
+                             result.alternatives.end());
         batch_found = true;
         if (!best_.found ||
             betterScanToMapRegistration(result.best.residual_score, result.best.quality,

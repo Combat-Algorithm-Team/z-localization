@@ -43,6 +43,6 @@ set_tests_properties(frontend_lifecycle_test frontend_visualization_test
 # pytest 和动态导入的 launch 文件不在源码树生成字节码。
 get_property(package_tests DIRECTORY PROPERTY TESTS)
 set_property(TEST ${package_tests} APPEND PROPERTY ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
-ament_add_gtest(zlio_dual_test unit/duet_test.cpp unit/fixed_lag_test.cpp)
+ament_add_gtest(zlio_dual_test unit/profile_test.cpp unit/duet_test.cpp unit/fixed_lag_test.cpp)
 target_link_libraries(zlio_dual_test zlio Threads::Threads)
 set_tests_properties(zlio_dual_test PROPERTIES TIMEOUT 60 LABELS "unit;duet")

@@ -150,7 +150,20 @@ void LocalizationNode::configureInputs() {
             },
             high_rate_options);
     }
-    if (parameters_.runtime.uwb.enabled) {
+    if (parameters_.runtime.adaptive.startup_uwb) {
+        const auto epoch = frontend_.epoch();
+        uwb_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
+            parameters_.input.uwb_topic, rclcpp::SensorDataQoS().keep_last(32),
+            [this, epoch](geometry_msgs::msg::PoseStamped::ConstSharedPtr msg) {
+                if (epoch == frontend_.epoch() && msg && validStamp(msg->header.stamp) &&
+                    msg->header.frame_id == parameters_.input.uwb_frame)
+                    invoke("startup UWB", [&] {
+                        const auto& p = msg->pose.position;
+                        controller_->ingestStartupFix(rclcpp::Time(msg->header.stamp).seconds(),
+                                                      {p.x, p.y, 0.}, epoch);
+                    });
+            });
+    } else if (parameters_.runtime.uwb.enabled) {
         uwb_sub_ = create_subscription<geometry_msgs::msg::PoseStamped>(
             parameters_.input.uwb_topic, rclcpp::QoS(10),
             std::bind(&LocalizationNode::uwbCallback, this, std::placeholders::_1));
@@ -217,9 +230,12 @@ void LocalizationNode::highRateOdomCallback(const nav_msgs::msg::Odometry::Const
                                      covariance_error.c_str());
             }
         }
+        const auto pose = odomToMatrix(*odom);
+        const double stamp = rclcpp::Time(odom->header.stamp).seconds();
+        if (parameters_.runtime.adaptive.startup_uwb)
+            controller_->ingestStartupPrediction(stamp, pose, subscription_epoch);
         const LocalizationProjection projection = controller_->projectForOutput(
-            odomToMatrix(*odom), covariance, covariance_valid,
-            rclcpp::Time(odom->header.stamp).seconds(), subscription_epoch);
+            pose, covariance, covariance_valid, stamp, subscription_epoch);
         publisher_.publishPrediction(*odom, projection);
     });
 }
@@ -264,6 +280,20 @@ void LocalizationNode::maintenanceCallback() {
         frontend_.maintain(parameters_.runtime.reset.response_timeout_sec);
         if (controller_)
             controller_->runMaintenanceCycle();
+        if (!adaptive_pub_ || !controller_) return;
+        std_msgs::msg::String msg;
+        msg.data = controller_->adaptiveReport();
+        if (controller_->adaptiveRace()) {
+            if (controller_->status()!=LocalizationStatus::Normal)
+                msg.data="mode=DEGRADED;"+msg.data.substr(msg.data.find(';')+1);
+            std_msgs::msg::String request;
+            request.data=std::to_string(adaptive_instance_.load())+":"+std::to_string(adaptive_epoch_.load());
+            freeze_pub_->publish(request);
+        }
+        if (!msg.data.empty() && msg.data!=last_adaptive_report_) {
+            last_adaptive_report_=msg.data;
+            adaptive_pub_->publish(msg);
+        }
     });
 }
 

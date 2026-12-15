@@ -181,9 +181,15 @@ struct InitializationConfig {
 };
 
 /// 汇集传感器与各算法阶段的配置。
+enum class DualProfile { Legacy, Mapping, Race, Adaptive };
 struct DuetConfig {
     bool enabled = false;
-    bool fixed_lag = false;
+    bool fixed_lag = false;  // legacy YAML selector (false = joint 21D)
+    DualProfile profile = DualProfile::Legacy;
+    bool adaptive() const { return profile == DualProfile::Adaptive; }
+    bool race() const { return profile == DualProfile::Race; }
+    bool smooth() const { return adaptive() || profile == DualProfile::Mapping || (profile == DualProfile::Legacy && fixed_lag); }
+    bool joint() const { return enabled && !smooth() && !race(); }
     Pose primary_from_secondary;
     double rotation_std = .017453292519943295;
     double translation_std = .02;
@@ -225,7 +231,7 @@ struct Config {
 };
 
 /// 从 YAML 读取并规范化算法配置。
-Config loadConfig(const std::string& path);
+Config loadConfig(const std::string& path, Pose* base_from_primary = nullptr);
 /// 校验参数数值、资源上限和外参。
 void validateConfig(const Config& config);
 /// 校验配置并归一化外参四元数。

@@ -98,7 +98,10 @@ std::optional<RelocalizationPositionPrior> Localization::makeStartupHintPriorLoc
         return std::nullopt;
     }
 
-    const Eigen::Matrix4d& T_map_sensor = *config_.startup_hint.T_map_sensor;
+    const Eigen::Matrix4d T_map_sensor =
+        (config_.startup_hint.odom_origin || config_.recovery.confirmations > 1)
+            ? (poses_.transform() * frame.odom_pose).eval()
+            : *config_.startup_hint.T_map_sensor;
     const Eigen::Matrix3d R_map_body =
         T_map_sensor.block<3, 3>(0, 0) * config_.uwb.T_sensor_body.block<3, 3>(0, 0);
     const double body_yaw = yawFromRotation(R_map_body);
@@ -152,7 +155,8 @@ std::optional<RecoveryWork> Localization::captureRecovery() {
     work.identity.manual_request_id = manual_request_ ? manual_request_->id : 0;
     work.identity.epoch = active_epoch_;
     work.predicted_map_pose = poses_.transform() * frames_.latest().odom_pose;
-    if (current == LocalizationStatus::Suspect && poses_.trusted().hasPose()) {
+    if (config_.recovery.terminal_translation == 0. && current == LocalizationStatus::Suspect &&
+        poses_.trusted().hasPose()) {
         // SUSPECT 只在最后可信位置附近召回；LOST 保持宽域或全局搜索。
         work.predicted_map_pose = poses_.trusted().mapSensorPose();
     }
@@ -202,11 +206,60 @@ PoseCorrectionDelta Localization::applyRecoveryLocked(const RecoveryWork& work,
     return applied_correction;
 }
 
+// Votes use disjoint source windows. Compare in the sensor frame at the *current*
+// time, not the frozen display pose, and never carry votes across a reset or a request.
+bool Localization::confirmRecoveryLocked(const RecoveryWork& work, const RecoveryResult& result) {
+    const auto& gate = config_.recovery;
+    const auto& id = work.identity;
+    auto inBounds = [&](const Eigen::Matrix4d& predicted, double m, double deg) {
+        const Eigen::Matrix4d delta = predicted.inverse() * result.pose;
+        return delta.allFinite() && (m <= 0. || delta.block<3, 1>(0, 3).norm() <= m) &&
+               (deg <= 0. || rotationAngleFromMatrix(delta) <= deg * M_PI / 180.);
+    };
+    const auto& hint = config_.startup_hint;
+    if ((id.status == LocalizationStatus::Suspect &&
+         !inBounds(work.predicted_map_pose, gate.terminal_translation,
+                   gate.terminal_rotation_deg)) ||
+        (work.startup_hint_prior &&
+         !inBounds(work.predicted_map_pose, hint.max_translation, hint.max_rotation_deg))) {
+        confirmation_.reset();
+        BACKEND_WARN_STREAM("recovery_reject=terminal timestamp=" << work.frame.timestamp);
+        return false;
+    }
+    if (gate.confirmations > 1) {
+        const Eigen::Matrix4d d = work.predicted_map_pose.inverse() * result.pose;
+        BACKEND_INFO_STREAM("recovery_candidate stamp="
+                            << work.frame.timestamp
+                            << ", correction_m=" << (d.block<3, 1>(0, 3).norm())
+                            << ", correction_deg=" << rotationAngleFromMatrix(d) * 180. / M_PI);
+    }
+    if (gate.confirmations <= 1)
+        return true;
+    int votes = 1;
+    if (confirmation_ && recoveryIsCurrentLocked(confirmation_->identity)) {
+        const auto& old = *confirmation_;
+        if (work.frame.timestamp - work.source_span_seconds <= old.time + 1.e-6)
+            return false;
+        if (work.frame.timestamp - old.time <= std::max(3., 3. * gate.source.max_time) &&
+            inBounds(old.map_odom * work.frame.odom_pose, gate.consensus_translation,
+                     gate.consensus_rotation_deg))
+            votes = old.votes + 1;
+    }
+    if (votes >= gate.confirmations) {
+        confirmation_.reset();
+        return true;
+    }
+    confirmation_ =
+        Confirmation{id, work.frame.timestamp, result.pose * work.frame.odom_pose.inverse(), votes};
+    BACKEND_INFO_STREAM("recovery_pending=" << votes << "/" << gate.confirmations);
+    return false;
+}
+
 /// 校验恢复任务身份并提交完整位姿锚或累计恢复失败。
 void Localization::commit(const RecoveryWork& work, const RecoveryResult& result) {
     if (result.outcome == RecoveryOutcome::Deferred)
         return;
-    const bool matched = result.outcome == RecoveryOutcome::Matched;
+    bool matched = result.outcome == RecoveryOutcome::Matched;
     PoseCorrectionDelta applied_correction;
     LocalizationTransition transition;
     if (!withOutputCommit([&] {
@@ -219,14 +272,22 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                                     << ", manual_request=" << work.identity.manual_request_id);
                 return false;
             }
+            if (matched && !confirmRecoveryLocked(work, result)) {
+                if (confirmation_)
+                    return false;  // overlapping window or insufficient votes
+                matched = false;   // terminal bound rejection counts as a failed observation
+            }
             if (matched) {
                 applied_correction = applyRecoveryLocked(work, result, transition);
                 estimator_failed_ = false;
             } else {
+                confirmation_.reset();
                 if (work.identity.manual_request_id != 0)
                     clearManualRelocalizationRequestLocked();
                 transition = state_.onRecoveryRelocalizationFailure(
-                    config_.recovery.suspect_failures_before_lost, result.source);
+                    config_.recovery.suspect_failures_before_lost,
+                    result.outcome == RecoveryOutcome::Matched ? "terminal pose bound"
+                                                               : result.source);
             }
             return true;
         }))
@@ -243,7 +304,7 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
                             << applied_correction.rotation_rad * 180.0 / M_PI << ")");
     } else {
         BACKEND_WARN_STREAM("localization recovery pending: " << transition.reason);
-        if (transition.current == LocalizationStatus::Lost)
+        if (transition.current == LocalizationStatus::Lost && config_.recovery.automatic_when_lost)
             triggerFrontendReset();
     }
 }

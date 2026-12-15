@@ -42,6 +42,10 @@ public:
     /// 释放估计会话与工作区。
     ~Odometry();
     /// 设置独立后端点云分辨率；零表示关闭额外导出。
+    // Called by the estimator worker only, at a window boundary. No filter reset.
+    void freezeMapping() {
+        if (config_.duet.adaptive()) config_.duet.profile = DualProfile::Race;
+    }
     void setOutputResolution(double resolution);
     /// 在停止准入并汇合工作线程后重设位置与航向，保留物理速度、重力对齐及 IMU 偏置。
     /// 同步变换协方差并清空地图与观测历史；未初始化或缺少惯性历史时返回 false。
@@ -50,6 +54,8 @@ public:
     void addImu(const Imu& sample);
     /// 接收逐点带时间的雷达回波。
     void addScan(Scan scan);
+    /// 仅用主雷达已提交的轨迹和地图检查恢复候选，不改变滤波器或入图。
+    bool secondaryConsistent(const Scan& probe) const;
     /// 处理已具备时间覆盖的观测并按需排空尾段。
     std::vector<FrameResult> processAvailable(bool flush = false);
     /// 返回是否已完成初始化。
@@ -78,6 +84,8 @@ private:
     JointFilter filter_;
     std::unique_ptr<DuetRuntime> duet_;
     Trajectory trajectory_;
+    // Keep independent of the active profile after freezeMapping().
+    const Time trajectory_history_;
     AdaptiveSampler sampler_;
     std::unique_ptr<Preparation> observations_;
     VoxelMap map_;

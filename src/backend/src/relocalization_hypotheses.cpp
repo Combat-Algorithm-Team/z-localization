@@ -216,6 +216,16 @@ void Search::acceptBestRelocalization(const char* suffix) const {
 /// 将最佳候选转换为可提交的完整恢复结果。
 RelocalizationResult Search::makeResult() const {
     RelocalizationResult result;
+    for (const auto& other : alternatives_) {
+        const Eigen::Matrix4d delta = (best_.T_map_odom * request_.runtime_kf.odom_pose).inverse() *
+                                      other.T_map_odom * request_.runtime_kf.odom_pose;
+        if ((delta.block<3,1>(0,3).norm() > .8 || delta.block<3,3>(0,0).trace() < 2.88) &&
+            other.residual_score <= best_.residual_score * (1. + config_.ambiguity_margin) &&
+            other.quality.correspondence_ratio >= .9 * best_.quality.correspondence_ratio) {
+            BACKEND_WARN_STREAM("recovery_reject=ambiguous competing_kf=" << other.index);
+            return result;
+        }
+    }
     result.success = best_.found;
     result.T_map_odom = best_.T_map_odom;
     result.prior_index = best_.index;

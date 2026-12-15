@@ -1,0 +1,65 @@
+# 在仓库目录使用：backend_config:=$PWD/config/backend_rm_adaptive.yaml
+# 这是统计分辨率 0.50 m 的试验档，不是实车标定。不要沿用其他支架的外参。
+extends: backend.yaml
+adaptive:
+  voxel: 0.50
+  minimum_distance: 10.0
+  min_frames: 20
+  min_revisit: 0.85
+  max_novelty: 0.02
+  verify_seconds: 10.0
+  verify_distance: 3.0
+  min_success: 0.95
+  translation_p95: 0.10
+  rotation_p95_deg: 2.0
+  # 开 UWB 用场地系，关 UWB 用本地图系。未设必访区时 global_ready 保持 false。
+  # 必须复访的多组圆区 [x,y,r, x,y,r, ...]，单位 m。
+  # regions: [2.0, 1.0, 1.5, 8.0, 3.0, 2.0]
+# 开关由 launch use_uwb:=true|false 控制。这里始终关闭旧的持续 UWB 因子。
+uwb:
+  enabled: false
+  topic: /uwb_pose
+  frame: uwb
+  # 默认输入为已补偿到转轴中心的采样时刻位置。
+  # 如传原始天线位置，填写其在 base_link 下的坐标，单位 m。
+  antenna_position_body: {x: 0.0, y: 0.0, z: 0.0}
+  # t_motion = t_header + dt，若打的是接收戳则填实测负时延。
+  time_offset_seconds: 0.0
+  odom_sync_tolerance: 0.03
+  zero_pose: {x: 0.0, y: 0.0, z: 0.0, yaw_deg: 0.0}
+startup_uwb:
+  enabled: false
+  min_pairs: 24
+  holdout: 5
+  min_span: 3.0
+  sigma_xy: 0.16
+  max_rmse: 0.35
+  max_e95: 0.20
+  radius: 15.0
+  height: 0.0
+  yaw_deg: 0.0
+  yaw_sigma_deg: 0.0  # >0 启用外部已知航向，单位度
+  cad_sigma_deg: 0.0  # >0 且未使用已知航向时允许辅助
+  # cad_lines_deg: [10.0, 20.0, 100.0, 110.0]  # 各对为人工确认的局部图和场地方向
+  # control_point: [1.0, 2.0, 3.0, 4.0]   # 独立测得的局部图 xy 和场地 xy
+  control_tolerance: 0.20
+recovery:
+  confirmations: 2
+  terminal_translation: 0.40
+  terminal_rotation_deg: 8.0
+  consensus_translation: 0.25
+  consensus_rotation_deg: 5.0
+  ambiguity_margin: 0.08
+tracking:
+  static_radius: 0.45
+startup_hint:
+  # 无先验时保持 false。已建图时先填写本场的 map <- odom 粗变换，才可启用。
+  enabled: false
+  odom_origin: true
+  force_until_matched: true
+  max_translation: 1.0
+  max_rotation_deg: 20.0
+  x: 0.0
+  y: 0.0
+  z: 0.0
+  yaw_deg: 0.0

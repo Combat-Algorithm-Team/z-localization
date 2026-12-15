@@ -4,7 +4,7 @@
 
 namespace zlio::ros {
 void OdometryNode::startSmoother() {
-    if (!config_.duet.fixed_lag) return;
+    if (!config_.duet.smooth()) return;
     smoother_queue_.clear();
     smooth_from_raw_ = Pose{};
     smoother_stopping_ = false;
@@ -40,7 +40,7 @@ void OdometryNode::runSmoother() {
             auto output = smoother.push(std::move(packet));
             if (output) publishSmoothed(*output,backlog);
         }
-        if (!queue_->failed() && rclcpp::ok())
+        if (!queue_->failed() && !freeze_requested_ && rclcpp::ok())
             for (const auto& output:smoother.finish()) publishSmoothed(output,0);
     } catch (const std::exception& e) {
         fail(std::string("fixed-lag backend failed: ")+e.what());
@@ -59,17 +59,21 @@ void OdometryNode::publishSmoothed(const LagOutput& output, std::size_t backlog)
          << ",\"backlog\":" << backlog << ",\"submap_points\":" << output.cloud.size() << "}";
     status.data=text.str();
     smoother_status_->publish(status);
+    std::unique_lock<std::mutex> boundary(smoother_mutex_,std::defer_lock);
+    if (config_.duet.adaptive()) {
+        boundary.lock();
+        if (frozen_) return;
+    }
     if (output.cloud.empty()) return;
     localization_interfaces::msg::FrontendFrame message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.sequence = ++sequence_;
     message.begin = makeTimeMessage(output.frozen_begin);
-    message.odometry = makeOdometryMessage(output.frozen,output.angular_velocity,frames_,
-                                           config_.noise.gyro_sample_variance);
+    message.odometry = outputOdometry(output.frozen, output.angular_velocity);
     message.matches = output.planes;
     message.lidar_updated = output.planes>0;
-    message.cloud = makePointCloudMessage(output.cloud,message.odometry.header,frames_.body);
+    message.cloud = outputCloud(output.cloud, message.odometry.header);
     frame_pub_->publish(message);
 }
 }  // namespace zlio::ros

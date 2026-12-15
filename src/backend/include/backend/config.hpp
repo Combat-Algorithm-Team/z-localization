@@ -13,6 +13,7 @@
 
 #include "backend/covariance.hpp"
 #include "backend/math.hpp"
+#include "backend/startup_alignment.hpp"
 
 namespace backend {
 
@@ -81,6 +82,7 @@ struct RelocalizationConfig {
     int relocalization_max_candidates = 10;
     int relocalization_submap_keyframes = 12;
     double relocalization_submap_radius = 12.0;
+    double ambiguity_margin = 0.;
     RegistrationConfig point_to_plane_config;
 };
 
@@ -152,6 +154,10 @@ struct StartupHintConfig {
     std::optional<Eigen::Matrix4d> T_map_sensor;
     /// 有先验图时，初始代次持续使用提示位姿执行地图匹配，直至成功。
     bool force_until_matched = false;
+    // When true the configured transform is map <- odom, not the first body pose.
+    bool odom_origin = false;
+    double max_translation = 0.;
+    double max_rotation_deg = 0.;
 };
 
 /// 纯里程计模式的地图原点配置。
@@ -162,6 +168,8 @@ struct PureOdometryConfig {
 
 /// 常规跟踪的观测周期、目标子图和运动检查参数。
 struct TrackingConfig {
+    // Zero preserves upstream matching. Otherwise downweight uncorroborated returns.
+    double static_radius = 0.;
     double correction_period = 0.8;
     std::size_t target_keyframes = 16;
     double target_radius = 12.0;
@@ -183,7 +191,20 @@ struct InnovationConfig {
 };
 
 /// 恢复调度、候选搜索和失败升级参数。
+struct AdaptiveConfig {
+    bool enabled = false;
+    bool startup_uwb = false;
+    StartupAlignmentConfig alignment;
+    double voxel = 0.30, minimum_distance = 10., min_revisit = .85, max_novelty = .02;
+    double verify_seconds = 10., verify_distance = 3., min_success = .95;
+    double translation_p95 = .10, rotation_p95_deg = 2.;
+    int min_frames = 20;
+    // Required regions: x,y,radius triples in the initial map frame.
+    std::vector<double> regions;
+};
+
 struct RecoveryConfig {
+    bool require_hint = false;
     double period = 0.2;
     /// SUSPECT 围绕最后可信位置的搜索半径，m。
     double suspect_search_radius = 8.0;
@@ -192,6 +213,9 @@ struct RecoveryConfig {
     int global_fallback_candidates = 8;
     int suspect_failures_before_lost = 3;
     bool automatic_when_lost = true;
+    int confirmations = 1;
+    double terminal_translation = 0., terminal_rotation_deg = 0.;
+    double consensus_translation = .25, consensus_rotation_deg = 5.;
     SourceAccumulationConfig source;
 };
 
@@ -265,6 +289,7 @@ struct StorageConfig {
 
 /// 汇集后端各模块的运行配置。
 struct Config {
+    AdaptiveConfig adaptive;
     StorageConfig storage;
     /// 是否使用固定先验地图进行全局定位。
     bool prior_map_enabled = false;

@@ -55,7 +55,12 @@ bool LocalizationNode::saveTrajectoryMap(const std::string& directory) {
         RCLCPP_ERROR(get_logger(), "runtime save directory aliases the immutable prior map");
         return false;
     }
-    return saveMapBundle(directory, trajectory_, *descriptor_,
+    const auto snapshot = controller_->mapSnapshot(/*trajectory_only=*/false);
+    if (!snapshot || snapshot->epoch != controller_->activeEpoch()) {
+        RCLCPP_WARN(get_logger(), "map save unavailable until field alignment is trusted");
+        return false;
+    }
+    return saveMapBundle(directory, snapshot->frames, *descriptor_,
                          {parameters_.maps.save_global_pcd, parameters_.maps.runtime_voxel});
 }
 }  // namespace backend::ros
