@@ -171,7 +171,8 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr livox_sub_, secondary_livox_sub_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_, posterior_pub_;
-    rclcpp::Publisher<zlio::msg::FrontendFrame>::SharedPtr frame_pub_;
+    rclcpp::Publisher<zlio::msg::FrontendFrame>::SharedPtr frame_pub_, recent_pub_;
+    std::uint64_t recent_sequence_ = 0;
     rclcpp::Publisher<zlio::msg::FrontendOdometry>::SharedPtr prediction_pub_;
     rclcpp::Publisher<zlio::msg::FrontendSession>::SharedPtr session_pub_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_service_;

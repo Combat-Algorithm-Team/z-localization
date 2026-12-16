@@ -72,6 +72,31 @@ void LocalizationNode::configureZlioInputs(std::uint64_t subscription_epoch) {
                               subscription_epoch);
             });
         });
+    const auto& adaptive = parameters_.runtime.adaptive;
+    if (adaptive.enabled && adaptive.shadow_enabled && adaptive.policy != "legacy_auto") {
+        // Never let a best-effort shadow message select a session, consume a mapping
+        // sequence number or initiate a reset. Only a committed mapping identity qualifies.
+        recent_frames_ = create_subscription<Frame>(
+            "frontend/recent_frame", rclcpp::SensorDataQoS().keep_last(8),
+            [this, subscription_epoch](Frame::ConstSharedPtr m) {
+                const auto received = now().nanoseconds();
+                invoke("shadow input", [&] {
+                    if (subscription_epoch != frontend_.epoch() || !m->instance_id ||
+                        m->instance_id != adaptive_instance_ || m->epoch != adaptive_epoch_ ||
+                        !m->lidar_updated || !m->sequence || !validStamp(m->begin) ||
+                        !validStamp(m->odometry.header.stamp) ||
+                        rclcpp::Time(m->begin) > rclcpp::Time(m->odometry.header.stamp) ||
+                        m->odometry.header.frame_id != parameters_.input.odom_frame ||
+                        m->odometry.child_frame_id != parameters_.input.sensor_frame ||
+                        m->cloud.header.frame_id != m->odometry.child_frame_id ||
+                        m->cloud.header.stamp != m->odometry.header.stamp ||
+                        !hasUsableOdometryPose(m->odometry) || !usableCloud(m->cloud))
+                        return;
+                    controller_->ingestRecent(
+                        makeFrontendFrame(m->odometry, m->cloud, subscription_epoch), received);
+                }, FailurePolicy::Skip);
+            });
+    }
     rclcpp::SubscriptionOptions options;
     options.callback_group = high_rate_callback_group_;
     zlio_predictions_ = create_subscription<Prediction>(

@@ -78,6 +78,13 @@ LocalizationProjection Localization::projectForOutput(const Eigen::Matrix4d& pos
     const auto view = std::atomic_load_explicit(&output_view_, std::memory_order_acquire);
     auto out = view->poses.projectForOutput(pose, covariance, valid, timestamp, epoch, view->state,
                                             view->epoch);
+    if (config_.adaptive.enabled && epoch == view->epoch && view->anchor >= 0 &&
+        view->anchor_stamp <= timestamp && view->state.status == LocalizationStatus::Normal) {
+        out.graph_pose = view->poses.transform() * pose;
+        out.graph_revision = view->graph_revision;
+        out.graph_anchor = view->anchor;
+        out.graph_anchor_stamp = view->anchor_stamp;
+    }
     projectField(out, view->field, pose, covariance, valid);
     return out;
 }
@@ -94,8 +101,17 @@ void Localization::publishOutputViewLocked() {
          previous->state.estimator_failures.count != state.estimator_failures.count ||
          previous->state.estimator_failures.last_reason != state.estimator_failures.last_reason))
         poses_.advanceRevision();
-    auto view = std::make_shared<const OutputView>(
-        OutputView{poses_, state, active_epoch_, odometry_connected_, field_});
+    OutputView output{poses_, state, active_epoch_, odometry_connected_, field_};
+    if (config_.adaptive.enabled && !trajectory_.empty() && !reset_coordinator_.pending() &&
+        frontend_status_ == FrontendStatus::Active) {
+        const auto anchor = trajectory_.latest();
+        if (anchor.epoch == active_epoch_) {
+            output.anchor = anchor.index;
+            output.anchor_stamp = anchor.timestamp;
+            output.graph_revision = trajectory_.revision();
+        }
+    }
+    auto view = std::make_shared<const OutputView>(std::move(output));
     std::atomic_store_explicit(&output_view_, std::move(view), std::memory_order_release);
 }
 

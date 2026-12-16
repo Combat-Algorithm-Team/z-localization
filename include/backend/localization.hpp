@@ -52,6 +52,10 @@ public:
 
     bool adaptiveRace() const { return adaptive_race_.load(); }
     std::string adaptiveReport() const;
+    bool ingestRecent(const FrontendFrame&, std::int64_t received_ns = 0);
+    bool requestReferenceRollback();
+    bool requestRealignment();
+    bool readOnly() const { return read_only_.load(); }
     void ingestStartupPrediction(double stamp, const Eigen::Matrix4d& pose, std::uint64_t epoch);
     bool ingestStartupFix(double stamp, const Eigen::Vector3d& fix, std::uint64_t epoch);
     // 统一全局输出基准，未通过对齐时拒绝发布/导出。
@@ -169,6 +173,9 @@ private:
         std::uint64_t epoch;
         bool odometry_connected;
         FieldAlignment field;
+        std::uint64_t graph_revision = 0;
+        int anchor = -1;
+        double anchor_stamp = 0.;
     };
     /// 在锁内安装状态、位姿和诊断原因一致的不可变输出视图。
     void publishOutputViewLocked();
@@ -382,6 +389,14 @@ private:
     std::atomic<bool> adaptive_race_{false};
     std::string adaptive_report_;
     void advanceAdaptive();
+    void resetContinuousLocked();
+    void invalidateFieldCoverageLocked();
+    void refreshRecentLocked();
+    void advanceContinuous();
+    struct ContinuousSession;
+    std::shared_ptr<ContinuousSession> continuous_;
+    std::atomic<bool> read_only_{false};
+    bool coverage_verified_ = false, tracking_healthy_ = false;
     struct StartupSession;
     std::shared_ptr<StartupSession> startup_;
     FieldAlignment field_;

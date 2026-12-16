@@ -46,7 +46,10 @@ LocalizationNode::LocalizationNode(const rclcpp::NodeOptions& options)
     if (parameters_.runtime.adaptive.enabled) {
         adaptive_pub_ = create_publisher<std_msgs::msg::String>(
             "~/adaptive_state", rclcpp::QoS(1).transient_local());
-        freeze_pub_=create_publisher<std_msgs::msg::String>("frontend/freeze",1);
+        if (parameters_.runtime.adaptive.policy == "legacy_auto")
+            freeze_pub_ = create_publisher<std_msgs::msg::String>("frontend/freeze", 1);
+        causal_pub_ = create_publisher<std_msgs::msg::String>("~/causal_pose", 200);
+        graph_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("~/graph_pose", 200);
     }
     publisher_.configure();
     configureExecution();
@@ -124,6 +127,21 @@ void LocalizationNode::configureExecution() {
 /// 创建前端重置客户端及地图保存、重定位和系统重置服务。
 void LocalizationNode::configureServices() {
     frontend_.connect();
+    if (parameters_.runtime.adaptive.enabled) {
+        using Trigger = std_srvs::srv::Trigger;
+        rollback_service_ = create_service<Trigger>("~/rollback_reference",
+            [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
+                response->success = controller_->requestReferenceRollback();
+                response->message = response->success ? "previous reference requested" :
+                                                        "no previous reference available";
+            }, rmw_qos_profile_services_default, maintenance_callback_group_);
+        realign_service_ = create_service<Trigger>("~/realign",
+            [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr response) {
+                response->success = controller_->requestRealignment();
+                response->message = response->success ? "waiting for fresh UWB samples" :
+                                                        "requires active, suspect UWB alignment";
+            }, rmw_qos_profile_services_default, maintenance_callback_group_);
+    }
     save_service_ = create_service<std_srvs::srv::Trigger>(
         parameters_.services.save_map,
         std::bind(&LocalizationNode::saveMapService, this, std::placeholders::_1,

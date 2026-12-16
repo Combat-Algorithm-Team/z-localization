@@ -23,6 +23,11 @@ struct LocalizationProjection {
     std::uint64_t state_generation = 0;
     /// 地图系位姿与协方差的提交版本。
     std::uint64_t pose_revision = 0;
+    // Causal diagnostic, captured before field projection from exactly the same output view.
+    Eigen::Matrix4d graph_pose = Eigen::Matrix4d::Identity();
+    std::uint64_t graph_revision = 0;
+    int graph_anchor = -1;
+    double graph_anchor_stamp = 0.;
     /// 投影是否通过输入与代次有效性检查。
     bool valid = false;
     /// 当前定位状态。

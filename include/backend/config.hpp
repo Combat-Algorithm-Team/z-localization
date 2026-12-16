@@ -194,6 +194,17 @@ struct InnovationConfig {
 struct AdaptiveConfig {
     bool enabled = false;
     bool startup_uwb = false;
+    // continuous 默认持续建图，read_only 在指定区域通过近期云检验后封存。
+    // legacy_auto 仅为复现旧自动切换实验保留。
+    std::string policy = "continuous";
+    bool shadow_enabled = true;
+    double score_period = .4, rebuild_period = .8, statistics_period = 5.;
+    double query_timeout = 1.5;
+    int loss_limit = 3;
+    int reference_stride = 5, recent_count = 6;
+    double isolation_seconds = 5.;
+    int shadow_frames = 6, shadow_iterations = 16, shadow_confirmations = 3;
+    double shadow_support = .50, shadow_min_gamma = .001;
     StartupAlignmentConfig alignment;
     double voxel = 0.30, minimum_distance = 10., min_revisit = .85, max_novelty = .02;
     double verify_seconds = 10., verify_distance = 3., min_success = .95;

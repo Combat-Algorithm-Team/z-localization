@@ -86,6 +86,8 @@ add_library(backend_core STATIC
     src/backend/src/config.cpp
     src/backend/src/loop_consistency.cpp
     src/backend/src/adaptive.cpp
+    src/backend/src/reference_index.cpp
+    src/backend/src/shadow_matcher.cpp
     src/backend/src/startup_alignment.cpp
     src/backend/src/startup_session.cpp
     src/backend/src/localization.cpp
@@ -196,6 +198,7 @@ install(TARGETS backend_node ${BACKEND_TOOLS}
 install(DIRECTORY launch config rviz DESTINATION share/${PROJECT_NAME}
     PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
 install(FILES LICENSE DESTINATION share/${PROJECT_NAME})
+include(test/mount.cmake)
 if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
     find_package(ament_cmake_pytest REQUIRED)

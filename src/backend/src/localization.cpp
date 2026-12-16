@@ -320,7 +320,7 @@ bool Localization::ingestFrame(const FrontendFrame& frame,
 
             const LocalizationStatus current = state_.status();
             const bool can_record = LocalizationStateMachine::poseTrusted(current);
-            if (can_record && trajectory_.shouldCreateKeyframe(frame, config_.keyframes)) {
+            if (can_record && !readOnly() && trajectory_.shouldCreateKeyframe(frame, config_.keyframes)) {
                 const std::uint64_t generation_before = state_.generation();
                 addTrajectoryKeyframeLocked(frame);
                 state_changed = state_changed || state_.generation() != generation_before;
@@ -392,7 +392,7 @@ void Localization::runMaintenanceCycle() {
     }
     if (config_.prior_map_enabled || config_.uwb.enabled)
         execute(&Localization::captureTracking, tracking_);
-    if (config_.loop.enabled)
+    if (config_.loop.enabled && !readOnly())
         execute(&Localization::captureLoop, loop_cycle_);
     advanceStartup();
     advanceAdaptive();

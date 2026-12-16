@@ -23,6 +23,7 @@ from nav_msgs.msg import Odometry
 import rclpy
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header, String
+from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 import yaml
 
@@ -134,6 +135,16 @@ class TestStartupUwb(unittest.TestCase):
         self.uwb.publish(fix)
         self.spin(.035)
 
+    def realign(self, expected):
+        client = self.node.create_client(Trigger, '/backend_node/realign')
+        try:
+            self.assertTrue(client.wait_for_service(timeout_sec=3))
+            future = client.call_async(Trigger.Request())
+            self.spin(3, future.done)
+            self.assertEqual(future.result().success, expected)
+        finally:
+            self.node.destroy_client(client)
+
     def test_map_odom(self, test_args):
         self.assertIn(test_args['enabled'], ('true', 'false'))
         enabled = test_args['enabled'] == 'true'
@@ -159,6 +170,7 @@ class TestStartupUwb(unittest.TestCase):
                   and self.poses and self.poses[-1].header.stamp.sec >= 165)
         if enabled:
             self.spin(3, lambda: 'alignment=ALIGNED' in self.reports[-1])
+        self.realign(False)
         self.send(67, outlier=True)
         if enabled:
             # 确认离群点已被实际消费，避免因订阅或时序错误让测试误通过。
@@ -180,6 +192,18 @@ class TestStartupUwb(unittest.TestCase):
             self.spin(.2)
             self.assertLess(self.transforms[-1].header.stamp.sec, 177)
             self.assertLess(self.poses[-1].header.stamp.sec, 177)
+            self.realign(True)
+            self.spin(3, lambda: 'alignment=WAITING' in self.reports[-1])
+            self.realign(False)
+            for i in range(79, 89):
+                self.send(i)
+            self.assertIn('alignment=WAITING', self.reports[-1])
+            self.assertLess(self.poses[-1].header.stamp.sec, 177)
+            for i in range(89, 114):
+                self.send(i)
+            self.spin(5, lambda: 'alignment=ALIGNED' in self.reports[-1]
+                      and self.poses[-1].header.stamp.sec >= 212)
+            self.realign(False)
         for report in self.reports:
             self.assertIn('global_ready=false', report)
         for tf in self.transforms:

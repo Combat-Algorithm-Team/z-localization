@@ -51,6 +51,7 @@ void Localization::resetStartupLocked() {
     field_ = {};
     startup_report_.clear();
     adaptive_report_ = adaptiveRace() ? "mode=RACE" : "";
+    resetContinuousLocked();
     std::shared_ptr<StartupSession> next;
     if (config_.adaptive.startup_uwb) {
         next = std::make_shared<StartupSession>(active_epoch_, config_.uwb.effective_rate_hz);
@@ -59,6 +60,26 @@ void Localization::resetStartupLocked() {
         field_.transform = Eigen::Matrix4d::Identity();
     }
     std::atomic_store(&startup_, std::move(next));
+}
+
+// Discard every old pair and rebuild only by explicit request after a conflict.
+bool Localization::requestRealignment() {
+    const bool accepted = withOutputCommit([&] {
+        if (!config_.adaptive.startup_uwb || !field_.suspect || reset_coordinator_.pending() ||
+            frontend_status_ != FrontendStatus::Active || state_.status() != LocalizationStatus::Normal)
+            return false;
+        // This is a new field fit in the same odometry generation. Keep the
+        // local reference leases and rollback history intact.
+        field_ = {};
+        startup_report_ = ";alignment=WAITING";
+        std::atomic_store(&startup_, std::make_shared<StartupSession>(
+            active_epoch_, config_.uwb.effective_rate_hz));
+        invalidateFieldCoverageLocked();
+        poses_.advanceRevision();
+        return true;
+    });
+    if (accepted) publishState();
+    return accepted;
 }
 
 void Localization::ingestStartupPrediction(double stamp, const Eigen::Matrix4d& pose,

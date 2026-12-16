@@ -166,6 +166,8 @@ void OdometryNode::setupPublishers() {
         odom_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_odom", 5);
     }
     if (config_.duet.adaptive()) {
+        recent_pub_ = create_publisher<zlio::msg::FrontendFrame>(
+            "frontend/recent_frame", rclcpp::SensorDataQoS().keep_last(8));
         freeze_sub_ = create_subscription<std_msgs::msg::String>("frontend/freeze", 1,
             [this](std_msgs::msg::String::ConstSharedPtr msg) {
                 if (msg->data == std::to_string(reset_cache_.frontendInstanceId()) + ":" +
@@ -294,6 +296,7 @@ void OdometryNode::setupSubscriptions() {
 void OdometryNode::startInput() {
     base_acceleration_ = BaseAcceleration{};
     recent_ = RecentFrame{};
+    recent_sequence_ = 0;
     frozen_ = false;
     freeze_requested_ = false;
     finished_ = std::promise<void>();
@@ -592,6 +595,13 @@ void OdometryNode::collect(bool flush) {
                 recent_.push(result);
                 publishRecent(false);
                 continue;
+            }
+            // A shadow subscriber cannot back-pressure the lag worker or advance its sequence.
+            if (recent_pub_ && recent_pub_->get_subscription_count() &&
+                message.lidar_updated && !result.cloud.empty()) {
+                message.sequence = ++recent_sequence_;
+                message.cloud = outputCloud(result.cloud, message.odometry.header);
+                recent_pub_->publish(message);
             }
             if (!config_.duet.adaptive()) message.odometry.header.frame_id = "duet_raw_odom";
             posterior_pub_->publish(message.odometry);

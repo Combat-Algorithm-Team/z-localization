@@ -62,6 +62,7 @@ PoseCorrectionDelta Localization::updateGraphLocked(const bool global_factor_add
     uwb_.refreshAlignment();
     uwb_.refreshTimeOffset(global_factor_added);
     trajectory_.updateOptimizedPoses(optimized);
+    refreshRecentLocked();
     if (trajectory_.empty()) {
         return applied_correction;
     }

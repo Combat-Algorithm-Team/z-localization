@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <iomanip>
+#include <sstream>
 #include <rclcpp/rclcpp.hpp>
 #include <utility>
 
@@ -101,6 +103,9 @@ void LocalizationNode::configureInputs() {
     cloud_sub_.reset();
     high_rate_odom_sub_.reset();
     zlio_frames_.reset();
+    recent_frames_.reset();
+    adaptive_instance_ = 0;
+    adaptive_epoch_ = 0;
     zlio_predictions_.reset();
     zlio_identity_.reset();
     uwb_sub_.reset();
@@ -215,6 +220,7 @@ void LocalizationNode::highRateOdomCallback(const nav_msgs::msg::Odometry::Const
             subscription_epoch != frontend_.epoch() || !hasUsableOdometryPose(*odom)) {
             return;
         }
+        const auto received = now().nanoseconds();
         const PoseCovariance6d reported_covariance = poseCovarianceFromRos(odom->pose.covariance);
         PoseCovariance6d covariance = PoseCovariance6d::Zero();
         std::string covariance_error;
@@ -237,6 +243,34 @@ void LocalizationNode::highRateOdomCallback(const nav_msgs::msg::Odometry::Const
         const LocalizationProjection projection = controller_->projectForOutput(
             pose, covariance, covariance_valid, stamp, subscription_epoch);
         publisher_.publishPrediction(*odom, projection);
+        if (!causal_pub_ || projection.graph_anchor < 0 || frontend_.epoch() != subscription_epoch)
+            return;
+        // G is a diagnostic gauge only. No TF edge, UWB transform, or extra observation.
+        if (graph_pose_pub_->get_subscription_count())
+            graph_pose_pub_->publish(matrixToPoseStamped(
+                projection.graph_pose, "zlio_graph", odom->header.stamp));
+        if (causal_pub_->get_subscription_count()) {
+            std::ostringstream log;
+            log << std::setprecision(17);
+            auto emit = [&](const Eigen::Matrix4d& t) {
+                const Eigen::Quaterniond q(t.topLeftCorner<3, 3>());
+                log << '[' << t(0,3) << ',' << t(1,3) << ',' << t(2,3) << ','
+                    << q.x() << ',' << q.y() << ',' << q.z() << ',' << q.w() << ']';
+            };
+            log << "{\"stamp_ns\":" << rclcpp::Time(odom->header.stamp).nanoseconds()
+                << ",\"received_ns\":" << received << ",\"epoch\":" << subscription_epoch
+                << ",\"graph_version\":" << projection.graph_revision
+                << ",\"anchor\":" << projection.graph_anchor
+                << ",\"anchor_stamp\":" << projection.graph_anchor_stamp
+                << ",\"source\":\"graph_anchor\",\"raw\":";
+            emit(pose);
+            log << ",\"corrected\":";
+            emit(projection.graph_pose);
+            log << ",\"effective_ns\":" << now().nanoseconds() << "}";
+            std_msgs::msg::String record;
+            record.data = log.str();
+            causal_pub_->publish(record);
+        }
     });
 }
 
@@ -292,6 +326,7 @@ void LocalizationNode::maintenanceCallback() {
         }
         if (!msg.data.empty() && msg.data!=last_adaptive_report_) {
             last_adaptive_report_=msg.data;
+            msg.data += ";effective_ns=" + std::to_string(now().nanoseconds());
             adaptive_pub_->publish(msg);
         }
     });

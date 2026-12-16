@@ -170,6 +170,21 @@ void ParameterReader::loadTracking() {
 /// 读取 INITIALIZING、SUSPECT 和 LOST 共用的恢复参数。
 void ParameterReader::loadRecovery() {
     getParam("adaptive/enabled", parameters_.runtime.adaptive.enabled);
+    getParam("adaptive/policy", parameters_.runtime.adaptive.policy);
+    getParam("adaptive/shadow_enabled", parameters_.runtime.adaptive.shadow_enabled);
+    getParam("adaptive/score_period", parameters_.runtime.adaptive.score_period);
+    getParam("adaptive/rebuild_period", parameters_.runtime.adaptive.rebuild_period);
+    getParam("adaptive/statistics_period", parameters_.runtime.adaptive.statistics_period);
+    getParam("adaptive/query_timeout", parameters_.runtime.adaptive.query_timeout);
+    getParam("adaptive/loss_limit", parameters_.runtime.adaptive.loss_limit);
+    getParam("adaptive/reference_stride", parameters_.runtime.adaptive.reference_stride);
+    getParam("adaptive/recent_count", parameters_.runtime.adaptive.recent_count);
+    getParam("adaptive/isolation_seconds", parameters_.runtime.adaptive.isolation_seconds);
+    getParam("adaptive/shadow_frames", parameters_.runtime.adaptive.shadow_frames);
+    getParam("adaptive/shadow_iterations", parameters_.runtime.adaptive.shadow_iterations);
+    getParam("adaptive/shadow_confirmations", parameters_.runtime.adaptive.shadow_confirmations);
+    getParam("adaptive/shadow_support", parameters_.runtime.adaptive.shadow_support);
+    getParam("adaptive/shadow_min_gamma", parameters_.runtime.adaptive.shadow_min_gamma);
     getParam("adaptive/voxel", parameters_.runtime.adaptive.voxel);
     getParam("adaptive/minimum_distance", parameters_.runtime.adaptive.minimum_distance);
     getParam("adaptive/min_revisit", parameters_.runtime.adaptive.min_revisit);
@@ -197,6 +212,15 @@ void ParameterReader::loadRecovery() {
     const auto& g = parameters_.runtime.recovery;
     auto positive = [](double v) { return std::isfinite(v) && v > 0.; };
     auto fraction = [&](double v) { return positive(v) && v <= 1.; };
+    if ((a.policy != "continuous" && a.policy != "read_only" && a.policy != "legacy_auto") ||
+        (a.policy == "read_only" && (a.regions.empty() || !a.shadow_enabled)) ||
+        !positive(a.score_period) || !positive(a.rebuild_period) || !positive(a.statistics_period) ||
+        !positive(a.query_timeout) || a.query_timeout <= a.score_period ||
+        a.loss_limit < 1 || a.reference_stride < 1 || a.recent_count < 1 ||
+        !positive(a.isolation_seconds) || a.isolation_seconds < .1 ||
+        a.shadow_frames < 1 || a.shadow_iterations < 1 || a.shadow_confirmations < 2 ||
+        !fraction(a.shadow_support) || !fraction(a.shadow_min_gamma))
+        throw std::invalid_argument("invalid adaptive policy, isolation, schedule or shadow gates");
     if (!positive(a.voxel) || !positive(a.minimum_distance) || a.min_frames < 3 ||
         !fraction(a.min_revisit) || !fraction(a.max_novelty) || !positive(a.verify_seconds) ||
         !positive(a.verify_distance) || !fraction(a.min_success) || !positive(a.translation_p95) ||

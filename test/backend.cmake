@@ -1,3 +1,8 @@
+ament_add_gtest(backend_continuous_test test/backend/unit/reference_index_test.cpp
+    test/backend/unit/shadow_matcher_test.cpp)
+target_link_libraries(backend_continuous_test backend_core)
+target_include_directories(backend_continuous_test PRIVATE test/backend/support)
+set_tests_properties(backend_continuous_test PROPERTIES TIMEOUT 90 LABELS "unit")
 ament_add_gtest(backend_fusion_test test/backend/unit/startup_alignment_test.cpp test/backend/unit/fusion_test.cpp)
 ament_add_gtest(backend_measurement_test test/backend/unit/measurement_test.cpp)
 ament_add_gtest(backend_lifecycle_test test/backend/unit/lifecycle_test.cpp test/backend/unit/frontend_session_test.cpp

@@ -301,6 +301,13 @@ TEST_F(LocalizationFlow, AdaptiveWithoutUwbKeepsIdentityDespiteNonIdentityGraph)
         EXPECT_TRUE(result.pose_covariance_valid);
         EXPECT_TRUE(result.pose_covariance.isApprox(f.pose_covariance));
     }
+    const auto causal = output(f);
+    EXPECT_EQ(causal.graph_anchor, trajectory.latest().index);
+    EXPECT_EQ(causal.graph_revision, trajectory.revision());
+    EXPECT_TRUE(causal.graph_pose.isApprox(hint * p, 1.e-6));
+    auto early = f;
+    early.timestamp -= .01;
+    EXPECT_EQ(output(early).graph_anchor, -1);
     EXPECT_NE(controller->adaptiveReport().find("alignment=OFF"), std::string::npos);
 }
 
@@ -366,6 +373,20 @@ TEST_F(LocalizationFlow, StartupUwbInterpolatesAntennaThenLatchesRepeatedConflic
             EXPECT_NE(controller->adaptiveReport().find("alignment=SUSPECT"), std::string::npos);
         }
     }
+    ASSERT_TRUE(controller->requestRealignment());
+    EXPECT_FALSE(controller->fieldFromGraph());
+    EXPECT_FALSE(controller->requestRealignment());
+    maintain();
+    EXPECT_NE(controller->adaptiveReport().find("alignment=WAITING"), std::string::npos);
+    for (int i = 12; i < 12 + fit.min_pairs; ++i) {
+        const Eigen::Matrix4d u = uwb_from_odom * pose(i);
+        controller->ingestStartupPrediction(10. + i, pose(i), 0);
+        ASSERT_TRUE(controller->ingestStartupFix(10. + i + .15,
+            u.block<3, 3>(0, 0) * config.uwb.antenna_position_sensor + u.block<3, 1>(0, 3), 0));
+        maintain();
+    }
+    ASSERT_TRUE(controller->fieldFromGraph()) << controller->adaptiveReport();
+    EXPECT_TRUE(controller->fieldFromGraph()->isApprox(alignment, 1.e-6));
 }
 
 TEST_F(LocalizationFlow, AdaptiveStationaryOrUnvisitedRegionCannotActivate) {
@@ -393,6 +414,7 @@ TEST_F(LocalizationFlow, StartupAlignmentNeedsVerifiedFieldRegionsBeforeGlobalRe
     a.alignment.min_span = .1;
     a.alignment.sigma_xy = .002;
     a.alignment.radius = 2.;
+    a.policy = "legacy_auto";
     a.min_frames = 6;
     a.voxel = .51;
     a.minimum_distance = 1.;
@@ -423,6 +445,7 @@ TEST_F(LocalizationFlow, AdaptiveVerifiesNewGeometryThenFreezesWithoutReset) {
     config.loop.enabled = true;
     config.adaptive.enabled = true;
     auto& a = config.adaptive;
+    a.policy = "legacy_auto";
     a.min_frames = 6;
     a.voxel = .51;
     a.minimum_distance = 1.;
@@ -447,6 +470,150 @@ TEST_F(LocalizationFlow, AdaptiveVerifiesNewGeometryThenFreezesWithoutReset) {
     EXPECT_EQ(prior.revision(), revision);
     EXPECT_TRUE(reset.requests.empty());
     EXPECT_EQ(controller->status(), LocalizationStatus::Normal);
+}
+TEST_F(LocalizationFlow, ContinuousSurvivesMaturityAndNeverSelfMatches) {
+    config.loop.enabled = config.adaptive.enabled = true;
+    auto& a = config.adaptive;
+    a.min_frames = 3;
+    a.min_revisit = .01;
+    a.max_novelty = 1.;
+    a.minimum_distance = 1.;
+    a.statistics_period = 1.;
+    a.voxel = .51;
+    a.verify_seconds = 1.;
+    a.verify_distance = .1;
+    reset.available = true;
+    start(false);
+    EXPECT_NE(controller->adaptiveReport().find("write_policy=CONTINUOUS"), std::string::npos);
+    EXPECT_NE(controller->adaptiveReport().find("tracking=UNAVAILABLE"), std::string::npos);
+    for (int i = 0; i < 30; ++i) {
+        auto pose = testing::scenePose(.25 * (i % 12), 0., 0., 0.);
+        auto query = frame(11.1 + i, pose, pose);
+        ASSERT_TRUE(ingest(frame(10. + i, pose, pose)));
+        ASSERT_TRUE(controller->ingestRecent(query));
+        EXPECT_FALSE(controller->ingestRecent(query));
+        maintain();
+        EXPECT_EQ(trajectory.size(), i+1u);
+        EXPECT_FALSE(controller->adaptiveRace());
+        EXPECT_FALSE(controller->readOnly());
+        EXPECT_TRUE(prior.empty());
+        EXPECT_NE(controller->adaptiveReport().find("coverage=UNKNOWN"), std::string::npos);
+        if (i < 9) EXPECT_NE(controller->adaptiveReport().find("history=0;"), std::string::npos);
+    }
+    EXPECT_NE(controller->adaptiveReport().find("tracking=UNAVAILABLE"), std::string::npos);
+    EXPECT_FALSE(controller->requestRealignment());
+    ASSERT_TRUE(controller->requestReferenceRollback()) << controller->adaptiveReport();
+    maintain();
+    EXPECT_NE(controller->adaptiveReport().find("write_policy=PROTECT"), std::string::npos);
+    EXPECT_FALSE(controller->requestReferenceRollback());
+    ASSERT_TRUE(controller->requestCoordinatedReset(true));
+    reply(FrontendResetOutcome::Completed, 1);
+    EXPECT_NE(controller->adaptiveReport().find("coverage=UNKNOWN"), std::string::npos);
+    auto pose = testing::scenePose(0., 0., 0., 0.);
+    ASSERT_TRUE(ingest(frame(42., pose, pose, 1)));
+    EXPECT_FALSE(controller->ingestRecent(frame(43., pose, pose, 0)));
+    EXPECT_TRUE(controller->ingestRecent(frame(43., pose, pose, 1)));
+    maintain();
+    EXPECT_NE(controller->adaptiveReport().find("recent=1;"), std::string::npos);
+    EXPECT_NE(controller->adaptiveReport().find("history=0;"), std::string::npos);
+    EXPECT_FALSE(controller->requestReferenceRollback());
+}
+
+class ReadOnlyFlow : public LocalizationFlow {
+protected:
+    void reachReadOnly();
+};
+
+void ReadOnlyFlow::reachReadOnly() {
+    config.loop.enabled = config.adaptive.enabled = true;
+    auto& a = config.adaptive;
+    // The standard 40 cm fixture has its eighth neighbour at 56.6 cm,
+    // outside the 55 cm plane check. Sample the same six walls at 20 cm.
+    world->clear();
+    for (int i=-10; i<=10; ++i)
+        for (int j=-10; j<=10; ++j) {
+            const float x=.2f*i, y=.2f*j;
+            for (const float sign : {-1.f, 1.f}) {
+                world->push_back(PointType(x, y, sign*2.5f, 1.f));
+                world->push_back(PointType(x, sign*3.f, y, 1.f));
+                world->push_back(PointType(sign*4.f, x, y, 1.f));
+            }
+        }
+    a.policy = "read_only";
+    a.min_frames = 3;
+    a.statistics_period = 1.;
+    a.regions = {1., 0., 4.};
+    a.verify_seconds = 3.;
+    a.verify_distance = .3;
+    a.voxel = .51;
+    a.loss_limit = 2;
+    start(false);
+    int verified = 0;
+    for (int i = 0; i < 42 && !controller->readOnly(); ++i) {
+        const auto p = testing::scenePose(.25 * (i % 12), 0., 0., 0.);
+        ASSERT_TRUE(ingest(frame(10.+i, p, p)));
+        if (i >= 16) ASSERT_TRUE(controller->ingestRecent(frame(11.1+i, p, p)));
+        maintain();
+        if (i < 16) EXPECT_FALSE(controller->readOnly());
+        verified += controller->adaptiveReport().find("mode=VERIFYING") != std::string::npos;
+    }
+    ASSERT_TRUE(controller->readOnly()) << controller->adaptiveReport();
+    EXPECT_GE(verified, 3);
+    EXPECT_FALSE(controller->adaptiveRace());
+}
+
+TEST_F(ReadOnlyFlow, AlternatingLossAndWarmupCannotHoldTheMapIndefinitely) {
+    ASSERT_NO_FATAL_FAILURE(reachReadOnly());
+    for (int i = 0; i < 4; ++i) {
+        const auto p = testing::scenePose(i % 2 == 0 ? 24. : 1., 0., 0., 0.);
+        ASSERT_TRUE(controller->ingestRecent(frame(54. + i, p, p)));
+        maintain();
+        ASSERT_EQ(controller->readOnly(), i < 3) << controller->adaptiveReport();
+    }
+    EXPECT_NE(controller->adaptiveReport().find("event=resume_mapping"), std::string::npos);
+}
+
+TEST_F(ReadOnlyFlow, ReadOnlyRequiresHeldOutRecentThenReopensWithoutReset) {
+    ASSERT_NO_FATAL_FAILURE(reachReadOnly());
+    const auto count = trajectory.size();
+    // A single bad window followed by valid geometry and the matcher warmup
+    // cannot release a read-only map.
+    for (int i=0; i<5; ++i) {
+        const auto p = testing::scenePose(i == 0 ? 24. : 1., 0., 0., 0.);
+        ASSERT_TRUE(controller->ingestRecent(frame(54.+i, p, p)));
+        maintain();
+        ASSERT_TRUE(controller->readOnly()) << controller->adaptiveReport();
+    }
+    for (int i = 0; i < 2; ++i) {
+        const auto p = testing::scenePose(24., 0., 0., 0.);
+        ASSERT_TRUE(ingest(frame(60.+i, p, p)));
+        EXPECT_EQ(trajectory.size(), count);
+        ASSERT_TRUE(controller->ingestRecent(frame(61.1+i, p, p)));
+        maintain();
+        EXPECT_EQ(controller->readOnly(), i == 0);
+    }
+    EXPECT_NE(controller->adaptiveReport().find("event=resume_mapping"), std::string::npos);
+    auto p = testing::scenePose(24.2, 0., 0., 0.);
+    ASSERT_TRUE(ingest(frame(62., p, p)));
+    EXPECT_EQ(trajectory.size(), count + 1);
+    EXPECT_TRUE(reset.requests.empty());
+    EXPECT_TRUE(output(frame(63., p, p)).T_map_odom.isIdentity(0.));
+}
+
+TEST_F(LocalizationFlow, ShadowTimeoutAndBoundedWindow) {
+    config.loop.enabled = config.adaptive.enabled = true;
+    start(false);
+    auto p = Eigen::Matrix4d::Identity().eval();
+    ASSERT_TRUE(ingest(frame(10., p, p)));
+    for (int i=0; i<40; ++i)
+        ASSERT_TRUE(controller->ingestRecent(frame(11. + .001*i, p, p)));
+    maintain();
+    EXPECT_NE(controller->adaptiveReport().find("queue=32;dropped=8;"), std::string::npos);
+    maintain();
+    EXPECT_NE(controller->adaptiveReport().find("reason=query_timeout;"), std::string::npos);
+    EXPECT_TRUE(controller->ingestRecent(frame(14., p, p)));
+    maintain();
+    EXPECT_NE(controller->adaptiveReport().find("queue=1;"), std::string::npos);
 }
 }  // namespace
 }  // namespace backend

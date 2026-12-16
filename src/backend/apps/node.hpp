@@ -156,7 +156,10 @@ private:
     FrontendConnection frontend_;
     Publisher publisher_;
     std::unique_ptr<Localization> controller_;
-    rclcpp::Subscription<zlio::msg::FrontendFrame>::SharedPtr zlio_frames_;
+    rclcpp::Subscription<zlio::msg::FrontendFrame>::SharedPtr zlio_frames_, recent_frames_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr causal_pub_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr graph_pose_pub_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr rollback_service_, realign_service_;
     rclcpp::Subscription<zlio::msg::FrontendOdometry>::SharedPtr
         zlio_predictions_;
     rclcpp::Subscription<zlio::msg::FrontendSession>::SharedPtr zlio_identity_;

@@ -2,6 +2,23 @@
 # 这是统计分辨率 0.50 m 的试验档，不是实车标定。不要沿用其他支架的外参。
 extends: backend.yaml
 adaptive:
+  # continuous 持续建图；read_only 要求显式 regions 并通过近期留出验证。
+  # legacy_auto 只为复现旧的整图冻结实验保留。
+  policy: continuous
+  shadow_enabled: true
+  score_period: 0.4
+  rebuild_period: 0.8
+  statistics_period: 5.0
+  query_timeout: 1.5
+  loss_limit: 3
+  reference_stride: 5
+  recent_count: 6
+  isolation_seconds: 5.0
+  shadow_frames: 6
+  shadow_iterations: 16
+  shadow_confirmations: 3
+  shadow_support: 0.50
+  shadow_min_gamma: 0.001
   voxel: 0.50
   minimum_distance: 10.0
   min_frames: 20
