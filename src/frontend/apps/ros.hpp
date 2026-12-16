@@ -6,8 +6,11 @@
 
 #include <builtin_interfaces/msg/time.hpp>
 #include <cstddef>
+#include <deque>
+#include <geometry_msgs/msg/accel_stamped.hpp>
 #include <limits>
 #include <nav_msgs/msg/odometry.hpp>
+#include <optional>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <string>
@@ -38,6 +41,20 @@ struct BaseOutput {
     void initialize(const Pose& first_world_from_imu);
     Pose pose(const Pose& world_from_imu) const;
     void convert(nav_msgs::msg::Odometry& output, const Pose& world_from_imu) const;
+};
+
+/// 仅高频预测回调使用。保留中心样本的姿态补偿结果，等两帧陀螺后计算切向项。
+class BaseAcceleration {
+public:
+    std::optional<geometry_msgs::msg::AccelStamped> push(
+        const State& state, const Imu& imu, const Vec3& gravity, const Pose& imu_from_base);
+
+private:
+    struct Sample {
+        Time time;
+        Vec3 gyro, omega, linear;
+    };
+    std::deque<Sample> samples_;
 };
 
 /// 每路雷达初始化一次。只保存 T_base_sensor 的前两行，解码时直接判断 XY 圆域。

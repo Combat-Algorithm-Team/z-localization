@@ -12,10 +12,10 @@
 #include <cstdint>
 #include <exception>
 #include <geometry_msgs/msg/pose_stamped.hpp>
-#include <localization_interfaces/msg/frontend_frame.hpp>
-#include <localization_interfaces/msg/frontend_odometry.hpp>
-#include <localization_interfaces/msg/frontend_session.hpp>
-#include <localization_interfaces/srv/reset_frontend.hpp>
+#include <zlio/msg/frontend_frame.hpp>
+#include <zlio/msg/frontend_odometry.hpp>
+#include <zlio/msg/frontend_session.hpp>
+#include <zlio/srv/reset_frontend.hpp>
 #include <memory>
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
@@ -156,10 +156,10 @@ private:
     FrontendConnection frontend_;
     Publisher publisher_;
     std::unique_ptr<Localization> controller_;
-    rclcpp::Subscription<localization_interfaces::msg::FrontendFrame>::SharedPtr zlio_frames_;
-    rclcpp::Subscription<localization_interfaces::msg::FrontendOdometry>::SharedPtr
+    rclcpp::Subscription<zlio::msg::FrontendFrame>::SharedPtr zlio_frames_;
+    rclcpp::Subscription<zlio::msg::FrontendOdometry>::SharedPtr
         zlio_predictions_;
-    rclcpp::Subscription<localization_interfaces::msg::FrontendSession>::SharedPtr zlio_identity_;
+    rclcpp::Subscription<zlio::msg::FrontendSession>::SharedPtr zlio_identity_;
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;

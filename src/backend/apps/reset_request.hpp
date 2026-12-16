@@ -5,7 +5,7 @@
 #pragma once
 
 #include <chrono>
-#include <localization_interfaces/srv/reset_frontend.hpp>
+#include <zlio/srv/reset_frontend.hpp>
 #include <mutex>
 #include <optional>
 #include <rclcpp/client.hpp>
@@ -14,7 +14,7 @@ namespace backend::ros {
 /// 只拥有一条 ROS 传输请求；清理回调登记不结束上层的幂等 reset 事务。
 class ResetRequest {
 public:
-    using Client = rclcpp::Client<localization_interfaces::srv::ResetFrontend>;
+    using Client = rclcpp::Client<zlio::srv::ResetFrontend>;
     using Clock = std::chrono::steady_clock;
 
     /// 替换旧传输登记并发送单次异步请求，保存本次请求编号和发送时刻。

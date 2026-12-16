@@ -15,7 +15,7 @@
 namespace zlio::ros {
 namespace {
 /// 保存同一后验时刻的新旧里程计坐标系变换及其源代次。
-void setResetBoundary(localization_interfaces::srv::ResetFrontend::Response& response,
+void setResetBoundary(zlio::srv::ResetFrontend::Response& response,
                       std::uint64_t source_epoch, const State& previous, const State& current) {
     if (previous.time != current.time)
         throw std::logic_error("warm reset estimates must share the same timestamp");
@@ -161,6 +161,7 @@ void OdometryNode::setupPublishers() {
     if (config_.duet.smooth())
         smoother_status_ = create_publisher<std_msgs::msg::String>("/tdt_duet/smoother_status",10);
     if (base_output_) {
+        accel_pub_ = create_publisher<geometry_msgs::msg::AccelStamped>("zlio/base_accel", 20);
         body_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_body", 5);
         odom_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_odom", 5);
     }
@@ -173,15 +174,34 @@ void OdometryNode::setupPublishers() {
     }
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("odometry", rclcpp::QoS(200));
     posterior_pub_ = create_publisher<nav_msgs::msg::Odometry>("lidar_odometry", rclcpp::QoS(100));
-    frame_pub_ = create_publisher<localization_interfaces::msg::FrontendFrame>("frontend/frame",
+    frame_pub_ = create_publisher<zlio::msg::FrontendFrame>("frontend/frame",
                                                                                rclcpp::QoS(64));
-    prediction_pub_ = create_publisher<localization_interfaces::msg::FrontendOdometry>(
+    prediction_pub_ = create_publisher<zlio::msg::FrontendOdometry>(
         "frontend/odometry", rclcpp::QoS(200));
-    session_pub_ = create_publisher<localization_interfaces::msg::FrontendSession>(
+    session_pub_ = create_publisher<zlio::msg::FrontendSession>(
         "frontend/session", rclcpp::QoS(1).transient_local());
     if (declare_parameter<bool>("publish_tf", true) ||
         (config_.duet.profile == DualProfile::Legacy && config_.duet.smooth()))
         broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
+    if (base_output_ && broadcaster_) {
+        // The dynamic child is the pivot. Keep the physical sensors below it.
+        const Pose& ib = base_output_->imu_from_base;
+        const auto q = ib.rotation.conjugate();
+        const Vec3 p = -(q * ib.position);
+        geometry_msgs::msg::TransformStamped tf;
+        tf.header.frame_id = frames_.body;
+        tf.header.stamp = now();
+        tf.child_frame_id = "imu";
+        tf.transform.translation.x = p.x();
+        tf.transform.translation.y = p.y();
+        tf.transform.translation.z = p.z();
+        tf.transform.rotation.x = q.x();
+        tf.transform.rotation.y = q.y();
+        tf.transform.rotation.z = q.z();
+        tf.transform.rotation.w = q.w();
+        mount_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(*this);
+        mount_->sendTransform(tf);
+    }
 }
 
 /// 创建输入启用、停止和幂等重置服务。
@@ -206,10 +226,10 @@ void OdometryNode::setupServices() {
                 RCLCPP_INFO(get_logger(), "%s", response->message.c_str());
             armed_ = true;
         });
-    reset_service_ = create_service<localization_interfaces::srv::ResetFrontend>(
+    reset_service_ = create_service<zlio::srv::ResetFrontend>(
         "/zlio/reset_internal",
-        [this](localization_interfaces::srv::ResetFrontend::Request::SharedPtr request,
-               localization_interfaces::srv::ResetFrontend::Response::SharedPtr response) {
+        [this](zlio::srv::ResetFrontend::Request::SharedPtr request,
+               zlio::srv::ResetFrontend::Response::SharedPtr response) {
             reset(*request, *response);
         });
     stop_service_ = create_service<std_srvs::srv::Trigger>(
@@ -272,6 +292,7 @@ void OdometryNode::setupSubscriptions() {
 
 /// 在新会话中建立输入准入与工作线程，并保证启动失败后仍可完成停止。
 void OdometryNode::startInput() {
+    base_acceleration_ = BaseAcceleration{};
     recent_ = RecentFrame{};
     frozen_ = false;
     freeze_requested_ = false;
@@ -319,12 +340,20 @@ void OdometryNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
                                                   message->linear_acceleration.y,
                                                   message->linear_acceleration.z)};
         std::optional<Estimate> output;
+        Vec3 gravity;
         {
             std::lock_guard<std::mutex> lock(prediction_mutex_);
             output = predictor_->addImu(sample);
+            gravity = predictor_->gravity();
         }
-        if (output)
+        if (output) {
             publish(*output, sample.angular_velocity);
+            if (base_output_) {
+                const auto accel = base_acceleration_.push(
+                    output->state, sample, gravity, base_output_->imu_from_base);
+                if (accel) accel_pub_->publish(*accel);
+            }
+        }
         queue_->push(sample);
     } catch (const InputDiscontinuity& error) {
         interruptInput(std::string("IMU input interrupted: ") + error.what());
@@ -444,11 +473,11 @@ void OdometryNode::recoverInput() {
         } else {
             if (epoch_ == std::numeric_limits<std::uint64_t>::max())
                 throw std::overflow_error("front-end epoch exhausted during input recovery");
-            localization_interfaces::srv::ResetFrontend::Request request;
+            zlio::srv::ResetFrontend::Request request;
             request.requester_instance_id = reset_cache_.frontendInstanceId();
             request.target_epoch = epoch_ + 1;
             request.transaction_id = request.target_epoch;
-            localization_interfaces::srv::ResetFrontend::Response response;
+            zlio::srv::ResetFrontend::Response response;
             reset(request, response);
             if (response.outcome != response.COMPLETED)
                 fail("automatic input recovery failed: " + response.message);
@@ -499,7 +528,7 @@ void OdometryNode::publishCurrentCloud(const FrameResult& step, const std_msgs::
 void OdometryNode::publishRecent(bool flush) {
     auto frame = recent_.take(flush);
     if (!frame) return;
-    localization_interfaces::msg::FrontendFrame message;
+    zlio::msg::FrontendFrame message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.sequence = ++sequence_;
@@ -531,13 +560,15 @@ void OdometryNode::collect(bool flush) {
         RCLCPP_INFO(get_logger(), "adaptive: RACE, raw odometry and sequence preserved");
     }
     auto results = odometry_->processAvailable(flush);
+    if (!odometry_->initialized())
+        RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000, "initialization: %s", odometry_->initializationStatus().reason.c_str());
     if (!results.empty())
         commit(results.back().estimate);
     if (adaptive_input_ && odometry_->initialized())
         adaptive_input_->checkRecovery(odometry_->estimate().state.time,
             [this](const Scan& probe) { return odometry_->secondaryConsistent(probe); });
     for (auto& result : results) {
-        localization_interfaces::msg::FrontendFrame message;
+        zlio::msg::FrontendFrame message;
         message.instance_id = reset_cache_.frontendInstanceId();
         message.epoch = epoch_;
         if (!config_.duet.smooth() && !config_.duet.race()) message.sequence = ++sequence_;
@@ -626,7 +657,6 @@ void OdometryNode::work() {
                     if (adaptive_input_)
                         scan = adaptive_input_->push(std::move(scan), odometry_->initialized(),
                                                      odometry_->posteriorWatermark());
-                    else if (config_.duet.profile == DualProfile::Legacy) scan = merge.push(std::move(scan));
                     else scan = merge.pushForOdometry(std::move(scan), odometry_->initialized(),
                                                        odometry_->posteriorWatermark());
                 }
@@ -661,7 +691,7 @@ void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocit
     auto raw = odometry;
     if (config_.duet.smooth() && !config_.duet.adaptive()) raw.header.frame_id = "duet_raw_odom";
     odom_pub_->publish(raw);
-    localization_interfaces::msg::FrontendOdometry message;
+    zlio::msg::FrontendOdometry message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.odometry = odometry;
@@ -691,7 +721,7 @@ void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocit
         cov = (A*cov*A.transpose()).eval();
     }
     prediction_pub_->publish(message);
-    if (broadcaster_ && (!config_.duet.smooth() || config_.duet.profile != DualProfile::Legacy)) {
+    if (broadcaster_) {
         geometry_msgs::msg::TransformStamped transform;
         transform.header = raw.header;
         transform.child_frame_id = frames_.body;
@@ -705,7 +735,7 @@ void OdometryNode::publish(const Estimate& estimate, const Vec3& angular_velocit
 
 /// 发布当前会话身份，通知失败不改变已经完成的重置终态。
 void OdometryNode::publishSession() {
-    localization_interfaces::msg::FrontendSession message;
+    zlio::msg::FrontendSession message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.reset_required = reset_required_;
@@ -719,10 +749,10 @@ void OdometryNode::publishSession() {
 }
 
 /// 执行幂等重置；先构造替代对象，再关闭旧准入、清空队列并切换代次。
-void OdometryNode::reset(const localization_interfaces::srv::ResetFrontend::Request& request,
-                         localization_interfaces::srv::ResetFrontend::Response& response) {
-    using Cache = localization_interfaces::ResetTransactionCache;
-    using Response = localization_interfaces::srv::ResetFrontend::Response;
+void OdometryNode::reset(const zlio::srv::ResetFrontend::Request& request,
+                         zlio::srv::ResetFrontend::Response& response) {
+    using Cache = zlio::ResetTransactionCache;
+    using Response = zlio::srv::ResetFrontend::Response;
     if (reset_cache_.begin(request, &response) != Cache::BeginResult::Execute)
         return;
     bool touched = false;

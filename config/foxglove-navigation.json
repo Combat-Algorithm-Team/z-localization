@@ -1,0 +1,161 @@
+{
+  "configById": {
+    "3D!zlio": {
+      "cameraState": {
+        "distance": 10,
+        "perspective": false,
+        "phi": 0,
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOffset": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "thetaOffset": 0,
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-none",
+      "scene": {},
+      "transforms": {},
+      "topics": {
+        "/sensors/primary/points": {
+          "visible": false,
+          "colorMode": "flat",
+          "flatColor": "#ff645e",
+          "colorField": "intensity",
+          "pointSize": 2
+        },
+        "/sensors/secondary/points": {
+          "visible": false,
+          "colorMode": "flat",
+          "flatColor": "#4de5ee",
+          "colorField": "intensity",
+          "pointSize": 2
+        },
+        "/backend_node/runtime_map": {
+          "visible": true,
+          "colorMode": "flat",
+          "flatColor": "#78b9df",
+          "pointSize": 2
+        },
+        "/localization/lio_world_cloud": {
+          "visible": true,
+          "colorMode": "flat",
+          "flatColor": "#ffad5c",
+          "pointSize": 3
+        },
+        "/goal_pose": {
+          "visible": true
+        },
+        "/plan": {
+          "visible": true
+        },
+        "/minco_trajectory": {
+          "visible": true
+        }
+      },
+      "layers": {
+        "grid": {
+          "visible": true,
+          "drawBehind": false,
+          "instanceId": "fc85b24c-45c3-4332-970f-f95986dd33fe",
+          "layerId": "foxglove.Grid",
+          "size": 10,
+          "divisions": 10,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "synchronize": false,
+      "imageMode": {},
+      "fixedFrame": "map",
+      "followTf": "map",
+      "title": "TMNT 导航 · 点位置，再点朝向 · 虚拟串口",
+      "publish": {
+        "type": "pose",
+        "poseTopic": "/goal_pose",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      }
+    },
+    "RawMessages!state": {
+      "topicPath": "/backend_node/localization_state",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!source": {
+      "topicPath": "/tmnt_nav/source",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!cmd": {
+      "topicPath": "/combat27_nav_test/cmd_vel",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    },
+    "RawMessages!pty": {
+      "topicPath": "/tmnt_nav/pty_velocity",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "first": "3D!zlio",
+    "second": {
+      "direction": "column",
+      "first": "RawMessages!source",
+      "second": {
+        "direction": "column",
+        "first": "RawMessages!state",
+        "second": {
+          "direction": "column",
+          "first": "RawMessages!cmd",
+          "second": "RawMessages!pty",
+          "splitPercentage": 50
+        },
+        "splitPercentage": 30
+      },
+      "splitPercentage": 16
+    },
+    "splitPercentage": 75
+  }
+}

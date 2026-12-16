@@ -15,7 +15,7 @@ namespace backend::ros {
 namespace {
 /// 校验成功重置的同刻坐标边界，拒绝无效时间、非有限平移和非单位旋转。
 std::optional<FrontendResetBoundary> decodeResetBoundary(
-    const localization_interfaces::srv::ResetFrontend::Response& response) {
+    const zlio::srv::ResetFrontend::Response& response) {
     const auto& transform = response.old_from_new;
     const Eigen::Vector3d translation(transform.translation.x, transform.translation.y,
                                       transform.translation.z);
@@ -37,7 +37,7 @@ std::optional<FrontendResetBoundary> decodeResetBoundary(
 
 /// 将前端服务响应字段转换为业务回复，未知结果按不确定终态处理。
 FrontendResetReply decodeResetReply(
-    const localization_interfaces::srv::ResetFrontend::Response& response,
+    const zlio::srv::ResetFrontend::Response& response,
     const rclcpp::Logger& logger) {
     FrontendResetReply reply;
     reply.transaction.requester_instance_id = response.requester_instance_id;
@@ -46,16 +46,16 @@ FrontendResetReply decodeResetReply(
     reply.frontend_instance_id = response.frontend_instance_id;
     reply.reset_generation = response.reset_generation;
     switch (response.outcome) {
-        case localization_interfaces::srv::ResetFrontend::Response::REJECTED:
+        case zlio::srv::ResetFrontend::Response::REJECTED:
             reply.outcome = FrontendResetOutcome::Rejected;
             break;
-        case localization_interfaces::srv::ResetFrontend::Response::COMPLETED:
+        case zlio::srv::ResetFrontend::Response::COMPLETED:
             reply.outcome = FrontendResetOutcome::Completed;
             break;
-        case localization_interfaces::srv::ResetFrontend::Response::IN_PROGRESS:
+        case zlio::srv::ResetFrontend::Response::IN_PROGRESS:
             reply.outcome = FrontendResetOutcome::InProgress;
             break;
-        case localization_interfaces::srv::ResetFrontend::Response::INDETERMINATE:
+        case zlio::srv::ResetFrontend::Response::INDETERMINATE:
         default:
             reply.outcome = FrontendResetOutcome::Indeterminate;
             break;
@@ -92,7 +92,7 @@ void FrontendConnection::bind(Localization& controller) {
 
 /// 在节点的服务装配阶段创建前端重置客户端。
 void FrontendConnection::connect() {
-    reset_client_ = node_.create_client<localization_interfaces::srv::ResetFrontend>(service_);
+    reset_client_ = node_.create_client<zlio::srv::ResetFrontend>(service_);
 }
 
 /// 回收传输登记，并重试尚未完成的身份确认或输入中断恢复。
@@ -143,7 +143,7 @@ bool FrontendConnection::sendFrontendReset(const FrontendResetTransaction& trans
                             "front-end reset service unavailable: " << service_);
         return false;
     }
-    auto request = std::make_shared<localization_interfaces::srv::ResetFrontend::Request>();
+    auto request = std::make_shared<zlio::srv::ResetFrontend::Request>();
     request->requester_instance_id = transaction.requester_instance_id;
     request->transaction_id = transaction.transaction_id;
     request->target_epoch = transaction.target_epoch;
@@ -159,7 +159,7 @@ bool FrontendConnection::sendFrontendReset(const FrontendResetTransaction& trans
             *reset_client_, request,
             // 解码本次传输回复，并按其捕获的会话身份执行控制器提交。
             [this, transaction, attempt](
-                rclcpp::Client<localization_interfaces::srv::ResetFrontend>::SharedFuture future) {
+                rclcpp::Client<zlio::srv::ResetFrontend>::SharedFuture future) {
                 if (failed_.load())
                     return;
                 try {

@@ -12,8 +12,8 @@
 #include <iterator>
 #include <limits>
 #include <list>
-#include <localization_interfaces/msg/frontend_frame.hpp>
-#include <localization_interfaces/msg/frontend_session.hpp>
+#include <zlio/msg/frontend_frame.hpp>
+#include <zlio/msg/frontend_session.hpp>
 #include <memory>
 #include <nav_msgs/msg/path.hpp>
 #include <optional>
@@ -28,8 +28,8 @@
 namespace zlio::ros {
 namespace {
 
-using Frame = localization_interfaces::msg::FrontendFrame;
-using Session = localization_interfaces::msg::FrontendSession;
+using Frame = zlio::msg::FrontendFrame;
+using Session = zlio::msg::FrontendSession;
 
 /// 保存固定体素的显示代表点；重复观测只刷新保留顺序，不移动既有显示点。
 class DisplayMap {

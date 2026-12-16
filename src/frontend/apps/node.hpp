@@ -5,6 +5,7 @@
 #pragma once
 
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/static_transform_broadcaster.h>
 
 #include <array>
 #include <atomic>
@@ -14,10 +15,10 @@
 #include <condition_variable>
 #include <deque>
 #include <livox_ros_driver2/msg/custom_msg.hpp>
-#include <localization_interfaces/msg/frontend_frame.hpp>
-#include <localization_interfaces/msg/frontend_odometry.hpp>
-#include <localization_interfaces/msg/frontend_session.hpp>
-#include <localization_interfaces/reset_transaction_cache.hpp>
+#include <zlio/msg/frontend_frame.hpp>
+#include <zlio/msg/frontend_odometry.hpp>
+#include <zlio/msg/frontend_session.hpp>
+#include <zlio/reset_transaction_cache.hpp>
 #include <memory>
 #include <mutex>
 #include <rclcpp/rclcpp.hpp>
@@ -68,8 +69,8 @@ private:
     /// 建立输入启用、停止和幂等重置服务。
     void setupServices();
     /// 关闭旧输入并在完整停止边界切换估计会话。
-    void reset(const localization_interfaces::srv::ResetFrontend::Request& request,
-               localization_interfaces::srv::ResetFrontend::Response& response);
+    void reset(const zlio::srv::ResetFrontend::Request& request,
+               zlio::srv::ResetFrontend::Response& response);
     /// 接收 IMU，推进独立预测器并保存估计输入。
     void onImu(sensor_msgs::msg::Imu::ConstSharedPtr message);
     /// 解码 PointCloud2 并转交输入队列。
@@ -133,6 +134,8 @@ private:
     OutputFrames frames_;
     std::array<LidarSource, 2> sources_{};
     std::optional<BaseOutput> base_output_;
+    BaseAcceleration base_acceleration_;
+    rclcpp::Publisher<geometry_msgs::msg::AccelStamped>::SharedPtr accel_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr body_cloud_, odom_cloud_;
     nav_msgs::msg::Odometry outputOdometry(const Estimate&, const Vec3&) const;
     sensor_msgs::msg::PointCloud2 outputCloud(const std::vector<Vec3>&,
@@ -158,7 +161,7 @@ private:
     double output_resolution_ = .10;
     double imu_acceleration_scale_ = 1.;
     std::uint64_t epoch_ = 0, sequence_ = 0;
-    localization_interfaces::ResetTransactionCache reset_cache_;
+    zlio::ResetTransactionCache reset_cache_;
     std::mutex prediction_mutex_;
     std::thread worker_;
     std::promise<void> finished_;
@@ -168,14 +171,15 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
     rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr livox_sub_, secondary_livox_sub_;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_, posterior_pub_;
-    rclcpp::Publisher<localization_interfaces::msg::FrontendFrame>::SharedPtr frame_pub_;
-    rclcpp::Publisher<localization_interfaces::msg::FrontendOdometry>::SharedPtr prediction_pub_;
-    rclcpp::Publisher<localization_interfaces::msg::FrontendSession>::SharedPtr session_pub_;
+    rclcpp::Publisher<zlio::msg::FrontendFrame>::SharedPtr frame_pub_;
+    rclcpp::Publisher<zlio::msg::FrontendOdometry>::SharedPtr prediction_pub_;
+    rclcpp::Publisher<zlio::msg::FrontendSession>::SharedPtr session_pub_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr stop_service_;
     rclcpp::Service<std_srvs::srv::SetBool>::SharedPtr start_service_;
-    rclcpp::Service<localization_interfaces::srv::ResetFrontend>::SharedPtr reset_service_;
+    rclcpp::Service<zlio::srv::ResetFrontend>::SharedPtr reset_service_;
     rclcpp::TimerBase::SharedPtr recovery_timer_;
     std::unique_ptr<tf2_ros::TransformBroadcaster> broadcaster_;
+    std::unique_ptr<tf2_ros::StaticTransformBroadcaster> mount_;
 };
 
 }  // namespace zlio::ros

@@ -1,0 +1,37 @@
+calibrated: true
+pointlio_config: pointlio.yaml
+demo_pointlio_config: demo.yaml
+sdk_config: livox-dual.local.json
+primary_ip: 192.168.1.109
+secondary_ip: 192.168.1.123
+primary_from_secondary:
+  rotation:
+  - 0.9997259255336084
+  - 0.012209842986758507
+  - -0.01997482290808174
+  - 0.011882706783320797
+  - 0.47050018519885317
+  - 0.8823198836064768
+  - 0.020171145120496874
+  - -0.882315417218856
+  - 0.4702261471275756
+  translation:
+  - -0.025728861624944643
+  - 0.28678794145704356
+  - -0.17764500689892287
+secondary_time_offset_seconds: 0.0
+history_seconds: 2.0
+history_max_samples: 200000
+max_trajectory_gap_seconds: 0.02
+secondary_max_wait_seconds: 0.5
+secondary_max_pending_points: 200000
+primary_max_pending_clouds: 64
+calibration_provenance:
+  date: '2026-12-16'
+  method: Static point-to-plane ICP with eight accepted stops and five independent validation stops.
+  training_bag: tmnt_20261216_062743_618359
+  validation_bag: tmnt_20261216_063241_214441
+  validation_point_plane_rms_m: 0.010102
+  base_axis_bag: tmnt_20261216_064226_240328
+  base_heading: Four-direction translation projected onto the plane normal to the yaw axis.
+  limitations: Local floor fits differ by 10 mm. No independent surveyed heading or height.

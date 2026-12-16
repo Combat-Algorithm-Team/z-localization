@@ -32,9 +32,9 @@ bool usableCloud(const sensor_msgs::msg::PointCloud2& cloud) {
 
 /// 创建带代次捕获的 ZLIO 会话、原子观测及高频预测订阅。
 void LocalizationNode::configureZlioInputs(std::uint64_t subscription_epoch) {
-    using Frame = localization_interfaces::msg::FrontendFrame;
-    using Prediction = localization_interfaces::msg::FrontendOdometry;
-    using Session = localization_interfaces::msg::FrontendSession;
+    using Frame = zlio::msg::FrontendFrame;
+    using Prediction = zlio::msg::FrontendOdometry;
+    using Session = zlio::msg::FrontendSession;
     zlio_identity_ = create_subscription<Session>(
         parameters_.input.session_topic, rclcpp::QoS(1).transient_local(),
         [this, subscription_epoch](Session::ConstSharedPtr m) {

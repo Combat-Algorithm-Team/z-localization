@@ -131,6 +131,40 @@ void BaseOutput::convert(nav_msgs::msg::Odometry& out, const Pose& raw) const {
     twist_cov = (J * twist_cov * J.transpose()).eval();
 }
 
+std::optional<geometry_msgs::msg::AccelStamped> BaseAcceleration::push(
+    const State& state, const Imu& imu, const Vec3& gravity, const Pose& imu_from_base) {
+    if (state.time != imu.time)
+        throw std::logic_error("acceleration requires the IMU prediction at the same time");
+    if (!samples_.empty() && imu.time <= samples_.back().time)
+        samples_.clear();
+    // 与 ImuSegment 末端相同的去偏、重力补偿，直接在 IMU 轴上表达。
+    samples_.push_back({imu.time, imu.angular_velocity, imu.angular_velocity - state.gyro_bias,
+                        imu.acceleration - state.accel_bias + state.pose.rotation.conjugate() * gravity});
+    if (samples_.size() < 5) return std::nullopt;
+
+    // 在中心时刻对原始陀螺做非等间隔中心差分，避免对后验零偏跳变求导。
+    const auto& mid = samples_[2];
+    const double left = seconds(mid.time - samples_.front().time);
+    const double right = seconds(samples_.back().time - mid.time);
+    const Vec3 alpha = ((mid.gyro - samples_.front().gyro) * (right / left) +
+                        (samples_.back().gyro - mid.gyro) * (left / right)) / (left + right);
+    const Vec3& r = imu_from_base.position;  // IMU 原点指向 base_link 原点，IMU 系表达。
+    const auto rotation = imu_from_base.rotation.conjugate();
+    const Vec3 linear = rotation * (mid.linear + alpha.cross(r) + mid.omega.cross(mid.omega.cross(r)));
+    const Vec3 angular = rotation * alpha;
+    geometry_msgs::msg::AccelStamped out;
+    out.header.stamp = makeTimeMessage(mid.time);
+    out.header.frame_id = "base_link";
+    out.accel.linear.x = linear.x();
+    out.accel.linear.y = linear.y();
+    out.accel.linear.z = linear.z();
+    out.accel.angular.x = angular.x();
+    out.accel.angular.y = angular.y();
+    out.accel.angular.z = angular.z();
+    samples_.pop_front();
+    return out;
+}
+
 /// 以原输入次序编码已去畸变点，保留后验时刻并指定机体坐标系。
 sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& points,
                                                     const std_msgs::msg::Header& header,

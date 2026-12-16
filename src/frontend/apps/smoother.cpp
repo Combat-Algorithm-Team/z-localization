@@ -65,7 +65,7 @@ void OdometryNode::publishSmoothed(const LagOutput& output, std::size_t backlog)
         if (frozen_) return;
     }
     if (output.cloud.empty()) return;
-    localization_interfaces::msg::FrontendFrame message;
+    zlio::msg::FrontendFrame message;
     message.instance_id = reset_cache_.frontendInstanceId();
     message.epoch = epoch_;
     message.sequence = ++sequence_;
