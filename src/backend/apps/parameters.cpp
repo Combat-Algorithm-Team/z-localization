@@ -278,6 +278,10 @@ bool isFrameworkParameter(const std::string& name) {
 
 /// 读取可视化、服务、兼容接口和世界点云输出参数。
 void ParameterReader::loadOutputs() {
+    getParam("output_profile", parameters_.output_profile);
+    if (parameters_.output_profile != "navigation" && parameters_.output_profile != "debug" &&
+        parameters_.output_profile != "calibration")
+        throw std::invalid_argument("output_profile must be navigation, debug or calibration");
     getParam("visualization/enabled", parameters_.visualization.enabled);
     getParam<bool>("visualization/publish_prior_map", parameters_.visualization.publish_prior_map,
                    parameters_.visualization.enabled);
@@ -290,6 +294,19 @@ void ParameterReader::loadOutputs() {
                    parameters_.visualization.enabled);
     getParam("visualization/publish_debug_registration",
              parameters_.visualization.publish_registration);
+    if (parameters_.output_profile != "debug") {
+        // 同步 ROS 参数服务。避免使用默认 YAML 时显示已开图，现场却找不到发布者。
+        const auto result = node_.set_parameters_atomically({
+            rclcpp::Parameter("visualization.enabled", false),
+            rclcpp::Parameter("visualization.publish_prior_map", false),
+            rclcpp::Parameter("visualization.publish_runtime_map", false),
+            rclcpp::Parameter("visualization.publish_map_axes", false),
+            rclcpp::Parameter("visualization.publish_paths", false),
+            rclcpp::Parameter("visualization.publish_debug_registration", false)});
+        if (!result.successful)
+            throw std::invalid_argument("cannot apply output_profile: " + result.reason);
+        parameters_.visualization = {};
+    }
     parameters_.runtime.registration_debug_enabled = parameters_.visualization.publish_registration;
     getParam("visualization/map_publish_period", parameters_.maps.publish_period);
 
@@ -309,6 +326,12 @@ void ParameterReader::loadOutputs() {
     getParam("output/legacy/danger_topic", parameters_.legacy.danger_topic);
     getParam("output/legacy/path_period", parameters_.legacy.path_period);
     getParam("output/legacy/path_max_size", parameters_.legacy.path_max_size);
+    if (parameters_.output_profile != "debug" && parameters_.legacy.publish_path) {
+        const auto result = node_.set_parameter(rclcpp::Parameter("output.legacy.publish_path", false));
+        if (!result.successful)
+            throw std::invalid_argument("cannot disable legacy path: " + result.reason);
+        parameters_.legacy.publish_path = false;
+    }
     getParam("output/world_cloud/enabled", parameters_.world_cloud.enabled);
     getParam("output/world_cloud/publish_period", parameters_.world_cloud.publish_period);
     getParam("output/world_cloud/publish_initializing",

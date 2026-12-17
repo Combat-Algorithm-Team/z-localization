@@ -113,4 +113,9 @@ sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& poi
                                                     const std::string& body_frame,
                                                     const Pose* imu_from_base = nullptr);
 
+/// 同步变换每条射线的端点和采样光心。时间相对后验戳，保持整数纳秒。
+std::optional<sensor_msgs::msg::PointCloud2> makeRayCloudMessage(
+    const std::vector<Vec3>& points, const std::vector<RayOrigin>& rays,
+    const std_msgs::msg::Header& header, const std::string& frame, const Pose& odom_from_imu);
+
 }  // namespace zlio::ros

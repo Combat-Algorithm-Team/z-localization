@@ -136,11 +136,12 @@ private:
     std::optional<BaseOutput> base_output_;
     BaseAcceleration base_acceleration_;
     rclcpp::Publisher<geometry_msgs::msg::AccelStamped>::SharedPtr accel_pub_;
+    bool publish_posterior_ = true;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr body_cloud_, odom_cloud_;
     nav_msgs::msg::Odometry outputOdometry(const Estimate&, const Vec3&) const;
     sensor_msgs::msg::PointCloud2 outputCloud(const std::vector<Vec3>&,
                                               const std_msgs::msg::Header&) const;
-    void publishCurrentCloud(const FrameResult&, const std_msgs::msg::Header&);
+    void publishCurrentCloud(const FrameResult&, zlio::msg::FrontendFrame&);
     PointCloudFormat cloud_format_;
     std::string lidar_topic_, imu_topic_, input_type_, reset_mode_;
     bool livox_timebase_ = true;

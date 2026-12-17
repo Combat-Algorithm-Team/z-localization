@@ -73,6 +73,7 @@ public:
     struct SampledCloud {
         std::vector<Observation> update, merge;
         std::vector<Vec3> output;
+        std::vector<RayOrigin> rays;
     };
     /// 保存一次观测准备所需的时间边界。
     struct Timing {
@@ -177,6 +178,18 @@ private:
                 rotation * covariance * rotation.transpose(), point.time, point.id};
     }
 
+    /// 去畸变端点减去旋转后的原始射线，得到同系的采样光心。复用逐点插值旋转，
+    /// 平移与杆臂已经作用于端点。后验左乘修正对两者相同，无需再查一次轨迹。
+    RayOrigin rayOrigin(const Geometry& g, std::size_t index, const Vec3& endpoint) const {
+        const auto& raw = g.points[g.first + index].point;
+        if (raw.sensor > 1 || raw.source_index >= (1u << 31))
+            throw std::invalid_argument("ray origin requires a dual-lidar source and 31-bit point index");
+        const auto& lidar = raw.sensor ? secondary_ : extrinsic_;
+        const Vec3 ray = g.reference_inverse *
+                         (g.rotations[index - g.first_new] * (lidar.rotation * raw.position));
+        return {endpoint - ray, raw.time, (std::uint32_t(raw.sensor) << 31) | raw.source_index};
+    }
+
     /// 合并有序索引，为更新点与入图点构造观测。
     void materialize(const Geometry& geometry, const SampledIndices& indices,
                      SampledCloud& cloud) const {
@@ -204,7 +217,7 @@ public:
     /// 选择窗口代表点，并按融合条件物化观测。
     SampledCloud build(WindowPointRange points, const State& reference,
                        const Trajectory& trajectory, const Timing& timing,
-                       AdaptiveSampler& sampler) {
+                       AdaptiveSampler& sampler, bool output_rays = false) {
         cache_.begin(timing.consumed, reference.time);
         auto prepared_geometry = geometry(points, reference, trajectory, timing);
         const auto indices = sampler.sampleIndices(
@@ -213,11 +226,16 @@ public:
         materialize(prepared_geometry, indices, result);
         if (output_resolution_ > 0) {
             std::unordered_set<VoxelKey, VoxelHash> cells;
+            if (output_rays)
+                result.rays.reserve(prepared_geometry.sampled.size() - prepared_geometry.first_new);
             for (std::size_t i = prepared_geometry.first_new; i < prepared_geometry.sampled.size();
                  ++i) {
                 const Vec3 point = extrinsic_.apply(prepared_geometry.sampled[i].point);
-                if (cells.insert(voxelKey(point, output_resolution_)).second)
-                    result.output.push_back(point);
+                if (!cells.insert(voxelKey(point, output_resolution_)).second)
+                    continue;
+                result.output.push_back(point);
+                if (output_rays)
+                    result.rays.push_back(rayOrigin(prepared_geometry, i, point));
             }
         }
         return result;

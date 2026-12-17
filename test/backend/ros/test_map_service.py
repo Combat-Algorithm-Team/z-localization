@@ -19,7 +19,8 @@ import launch_testing.asserts
 from launch.actions import IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from zlio.msg import FrontendFrame, FrontendOdometry
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path as RosPath
+from sensor_msgs.msg import PointCloud2
 import rclpy
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Header
@@ -46,7 +47,11 @@ def generate_test_description():
         'trajectory.save_directory': str(parent / 'saved'),
         'trajectory.save_on_shutdown': False, 'trajectory.map_voxel_resolution': 0.0,
         'trajectory.keyframe.min_interval': 0.0, 'trajectory.keyframe.max_interval': 0.1,
-        'visualization.enabled': False,
+        'visualization.enabled': True,
+        'visualization.map_publish_period': .15,
+        'visualization.publish_runtime_map': True,
+        'visualization.publish_paths': True,
+        'output.world_cloud.enabled': False,
     }
     config = root / 'parameters.yaml'
     launch_parameters = dict(parameters)
@@ -136,6 +141,22 @@ class TestMapService(unittest.TestCase):
             for sequence in range(1, 4):
                 self.publish_frame(publisher, predictor, received, sequence)
             self.assertTrue(self.save(client).success)
+            # Subscribe only after all motion stopped. A volatile reader must
+            # get fresh paths even though it cannot consume a latched ROS sample.
+            self.assertFalse(self.node.count_publishers('/localization/lio_world_cloud'))
+            paths, maps = [], []
+            odom_sub = self.node.create_subscription(
+                RosPath, '/backend_node/odom_path', paths.append, 1)
+            self.wait_until(lambda: paths and len(paths[-1].poses) == 3)
+            self.node.destroy_subscription(odom_sub)
+            optimized_sub = self.node.create_subscription(
+                RosPath, '/backend_node/optimized_path', paths.append, 1)
+            map_sub = self.node.create_subscription(
+                PointCloud2, '/backend_node/runtime_map', maps.append, 1)
+            self.wait_until(lambda: len(paths) >= 2 and maps and maps[-1].width)
+            self.assertEqual(len(paths[-1].poses), 3)
+            self.node.destroy_subscription(optimized_sub)
+            self.node.destroy_subscription(map_sub)
             before = fingerprint(destination)
             self.assertIn('map.pcd', before)
             self.assertIn('keyframes.txt', before)

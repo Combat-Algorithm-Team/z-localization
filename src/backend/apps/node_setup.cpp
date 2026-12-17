@@ -48,8 +48,10 @@ LocalizationNode::LocalizationNode(const rclcpp::NodeOptions& options)
             "~/adaptive_state", rclcpp::QoS(1).transient_local());
         if (parameters_.runtime.adaptive.policy == "legacy_auto")
             freeze_pub_ = create_publisher<std_msgs::msg::String>("frontend/freeze", 1);
-        causal_pub_ = create_publisher<std_msgs::msg::String>("~/causal_pose", 200);
-        graph_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("~/graph_pose", 200);
+        if (parameters_.output_profile == "debug") {
+            causal_pub_ = create_publisher<std_msgs::msg::String>("~/causal_pose", 200);
+            graph_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("~/graph_pose", 200);
+        }
     }
     publisher_.configure();
     configureExecution();
@@ -160,7 +162,7 @@ void LocalizationNode::configureTimers() {
     maintenance_timer_ = create_wall_timer(
         std::chrono::duration<double>(parameters_.input.maintenance_period),
         std::bind(&LocalizationNode::maintenanceCallback, this), maintenance_callback_group_);
-    if (publisher_.runtimeMapEnabled()) {
+    if (publisher_.needsViewTimer()) {
         map_timer_ = create_wall_timer(
             std::chrono::duration<double>(std::max(0.1, parameters_.maps.publish_period)),
             std::bind(&LocalizationNode::mapPublishCallback, this), map_callback_group_);
@@ -169,12 +171,13 @@ void LocalizationNode::configureTimers() {
 
 /// 发布静态地图、坐标轴和初始状态并报告有效能力。
 void LocalizationNode::completeStartup() {
-    publisher_.publishPriorMap();
     publisher_.publishMapAxes();
     publisher_.publishState(controller_->snapshot());
     RCLCPP_INFO_STREAM(
         get_logger(),
-        "unified backend ready: prior_map="
+        "unified backend ready: output_profile=" << parameters_.output_profile
+            << ", world_cloud=" << (parameters_.world_cloud.enabled ? "on" : "off")
+            << ", prior_map="
             << (parameters_.runtime.prior_map_enabled ? "enabled" : "disabled")
             << ", loop=" << (parameters_.runtime.loop.enabled ? "enabled" : "disabled")
             << ", uwb=" << (parameters_.runtime.uwb.enabled ? "enabled" : "disabled")

@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "../../../src/frontend/src/preparation.hpp"
 #include "zlio/inertial.hpp"
 #include "zlio/sampling.hpp"
 
@@ -208,6 +209,80 @@ TEST(ReturnBuffer, StableMergePreservesDistinctEchoesAndHalfOpenWindow) {
         ids.insert(point.point.id);
     EXPECT_EQ(ids.size(), points.size());
     EXPECT_EQ(buffer.pointRange(nanoseconds(1) + 100).size(), 3U);
+}
+
+/// 双雷达匀速转动和平移时，以采样姿态直接变换真实光心，独立核对参考 IMU 系结果。
+TEST(RayOrigins, BothSensorsFollowAcquisitionPoseAndSurviveSelection) {
+    Config config;
+    config.body_from_lidar = {expRotation(Vec3(.12, .21, -.03)), Vec3(-.01, -.02, .05)};
+    config.duet.primary_from_secondary = {expRotation(Vec3(.52, -.1, .07)), Vec3(.3, -.2, .1)};
+    State start;
+    start.time = nanoseconds(1.);
+    start.pose = {expRotation(Vec3(.1, -.3, .4)), Vec3(3., -2., 1.)};
+    start.velocity = Vec3(3., -1., .4);
+    Imu a = sample(start.time), b = sample(start.time + nanoseconds(.10));
+    a.angular_velocity = b.angular_velocity = Vec3(.3, .5, 4.);
+    ImuSegment motion(start, a, b, Vec3::Zero());
+    Trajectory trajectory;
+    trajectory.append(motion);
+    const State& ref = motion.end();
+    const auto stamp = start.time + nanoseconds(.02);
+    const auto consumed = start.time + nanoseconds(.01);
+    // 两路均有第 13 个回波，采样时刻一致。第 14 个回波与之同体素，不能顶替。
+    Scan source{{Vec3(-1., 1., 2.), consumed, 0, 0, 7},
+                {Vec3(1., 2., 3.), stamp, 0, 0, 13},
+                {Vec3(1., 2., 3.), stamp, 0, 0, 14},
+                {Vec3(2., 1., -2.), stamp, 0, 1, 13},
+                {Vec3(4., 1., 3.), ref.time, 0, 1, 22}};
+    WindowConfig window;
+    window.maximum_interval = 1.;
+    ReturnBuffer input(window);
+    input.start(start.time);
+    input.push({source[4], source[0], source[1], source[2], source[3]});
+    auto project = [&](bool rays) {
+        Preparation preparation(config);
+        preparation.setOutputResolution(.05);
+        AdaptiveSampler sampler;
+        return preparation.build(input.pointRange(ref.time), ref, trajectory,
+                                 {start.time, consumed}, sampler, rays);
+    };
+    const auto enabled = project(true), disabled = project(false);
+    EXPECT_TRUE(disabled.rays.empty());
+    ASSERT_EQ(enabled.output.size(), 3u);
+    ASSERT_EQ(enabled.rays.size(), enabled.output.size());
+    EXPECT_EQ(enabled.output, disabled.output);
+    EXPECT_EQ(enabled.update.size(), disabled.update.size());
+    EXPECT_EQ(enabled.merge.size(), disabled.merge.size());
+    const Pose correction{expRotation(Vec3(-.2, .3, .15)), Vec3(1., 2., -3.)};
+    const auto corrected = [&](const Vec3& q) { return correction.apply(ref.pose.apply(q)); };
+    int n = 0;
+    for (int i : {1, 3, 4}) {
+        const auto& raw = source[i];
+        const auto& metadata = enabled.rays[n];
+        EXPECT_EQ(metadata.time, raw.time);
+        EXPECT_EQ(metadata.source_id, (std::uint32_t(raw.sensor) << 31) | raw.source_index);
+        const auto at_source = [&](const Vec3& q) {
+            const Vec3 primary = raw.sensor ? config.duet.primary_from_secondary.apply(q) : q;
+            return correction.apply(motion.at(raw.time).apply(config.body_from_lidar.apply(primary)));
+        };
+        EXPECT_LT((corrected(metadata.origin) - at_source(Vec3::Zero())).norm(), 1e-11);
+        EXPECT_LT((corrected(enabled.output[n]) - at_source(raw.position)).norm(), 1e-11);
+        EXPECT_NEAR((enabled.output[n] - metadata.origin).norm(), raw.position.norm(), 1e-11);
+        ++n;
+    }
+}
+
+TEST(RayOrigins, RejectSourceIndexCollisions) {
+    const Config config;
+    State ref;
+    ref.time = nanoseconds(.02);
+    Preparation preparation(config);
+    preparation.setOutputResolution(.1);
+    AdaptiveSampler sampler;
+    const std::vector<WindowPoint> raw{{{Vec3(2., 0., 0.), ref.time, 0, 0, 0x80000000u}}};
+    const WindowPointRange points(raw.begin(), raw.end());
+    EXPECT_THROW(preparation.build(points, ref, Trajectory{}, {0, 0}, sampler, true),
+                 std::invalid_argument);
 }
 
 TEST(AdaptiveSampling, ReturnsOrderedOriginalIndicesStrictlyAfterWatermark) {

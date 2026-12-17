@@ -42,8 +42,13 @@ public:
     void bind(const Localization& controller) { controller_ = &controller; }
     /// 根据有效能力一次性创建发布资源。
     void configure();
-    /// 查询运行地图发布器是否已创建，供节点决定是否启用地图定时器。
-    bool runtimeMapEnabled() const { return static_cast<bool>(runtime_map_pub_); }
+    /// 地图和轨迹在静止时也须为晚加入的订阅者补发最近快照。
+    bool needsViewTimer() const {
+        return runtime_map_pub_ || prior_map_pub_ || trajectoryViewsEnabled();
+    }
+    bool trajectoryViewsEnabled() const override {
+        return odom_path_pub_ || optimized_path_pub_ || loop_marker_pub_;
+    }
     /// 清空旧前端代次的路径缓存及路径、点云发布水位。
     void resetInput();
     /// 复核同步帧投影身份，发布 TF、定位状态及可选世界点云。
@@ -59,10 +64,8 @@ public:
     void publishState(const LocalizationSnapshot& snapshot) override;
     /// 在可选输出的失败边界内发布轨迹、回环和配准调试几何。
     void publishVisualization(const VisualizationSnapshot& visualization) override;
-    /// 按显示分辨率发布先验关键帧合成的 map 系点云。
-    void publishPriorMap();
-    /// 按显示分辨率发布当前运行轨迹合成的 map 系点云。
-    void publishRuntimeMap();
+    /// 有订阅者时生成地图，并检查是否有待补发的路径和回环。
+    void publishMapViews();
     /// 发布地图原点处的三条彩色坐标轴。
     void publishMapAxes();
 
@@ -114,7 +117,11 @@ private:
     /// 将定位可信性转换为兼容危险码：可信为 0，其余为 9。
     void publishLegacyDanger(const LocalizationStatus status);
     /// 按开关构造地图系轨迹、回环连线及配准源和目标点云。
-    void publishVisualizationImpl(const VisualizationSnapshot& visualization);
+    void publishVisualizationImpl(const VisualizationSnapshot* update);
+    // 与图提交和高频定位锁分开，防止定时补发与新快照交错。
+    std::mutex view_mutex_;
+    bool odom_pending_ = false, optimized_pending_ = false, loops_pending_ = false;
+    bool prior_published_ = false;  // 仅由互斥的地图定时器访问。
 
     /// 借用的节点、配置和地图由装配方持有，其寿命覆盖全部发布调用。
     rclcpp::Node& node_;

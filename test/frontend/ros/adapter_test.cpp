@@ -12,6 +12,42 @@
 
 namespace zlio::ros {
 namespace {
+TEST(RayCloud, ExactTimesAcrossSecondBoundaryAndCommonTransform) {
+    std_msgs::msg::Header header;
+    header.stamp = makeTimeMessage(1797405989000000234LL);
+    header.frame_id = "base_link";
+    const Time t = messageTime(header.stamp);
+    const Pose oi{Eigen::Quaterniond(Eigen::AngleAxisd(1.57, Vec3::UnitZ())), {3., -1., .5}};
+    const std::vector<Vec3> points{{3., 2., 1.}, {-1., .7, 2.}};
+    std::vector<RayOrigin> rays{{{.1, .2, .3}, t - 6245001, 7},
+                                {{.4, .5, .6}, t, 0x80000007u}};
+    const auto result = makeRayCloudMessage(points, rays, header, "odom", oi);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->header.frame_id, "odom");
+    EXPECT_EQ(messageTime(result->header.stamp), t);
+    ASSERT_EQ(result->point_step, 32u);
+    ASSERT_EQ(result->row_step, 64u);
+    ASSERT_EQ(result->width, 2u);
+    ASSERT_EQ(result->height, 1u);
+    sensor_msgs::PointCloud2ConstIterator<float> end(*result, "x"), origin(*result, "origin_x");
+    sensor_msgs::PointCloud2ConstIterator<std::int32_t> dt(*result, "time_offset_ns");
+    sensor_msgs::PointCloud2ConstIterator<std::uint32_t> id(*result, "source_id");
+    for (std::size_t i=0; i<2; ++i, ++end, ++origin, ++dt, ++id) {
+        EXPECT_LT((Vec3(end[0], end[1], end[2]) - oi.apply(points[i])).norm(), 1.e-6);
+        EXPECT_LT((Vec3(origin[0], origin[1], origin[2]) - oi.apply(rays[i].origin)).norm(), 1.e-6);
+        EXPECT_EQ(t + *dt, rays[i].time);
+        EXPECT_EQ(*id, rays[i].source_id);
+    }
+    for (Time invalid : {t + 1, t + std::numeric_limits<std::int32_t>::min() - 1}) {
+        rays[0].time = invalid;
+        EXPECT_FALSE(makeRayCloudMessage(points, rays, header, "odom", oi));
+    }
+    rays[0].time = t;
+    rays[0].origin.x() = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(makeRayCloudMessage(points, rays, header, "odom", oi));
+    EXPECT_FALSE(makeRayCloudMessage(points, {}, header, "odom", oi));
+}
+
 TEST(SelfMask, IncludesFloatBoundaryAtAnyHeightAndPreservesWatermarks) {
     LidarSource source;
     source.configure({});
@@ -171,6 +207,8 @@ TEST(PointCloudDecoder, DecodesPointTimesAndRejectsTruncatedPayload) {
     PointCloudDecoder decoder({});
     const auto points = decoder.decode(message);
     ASSERT_EQ(points.size(), 2U);
+    EXPECT_EQ(points[0].source_index, 0u);
+    EXPECT_EQ(points[1].source_index, 1u);
     EXPECT_EQ(points[0].time, nanoseconds(2));
     EXPECT_EQ(points[1].time, nanoseconds(2) + 1000);
     EXPECT_DOUBLE_EQ(points[1].position.x(), 2);

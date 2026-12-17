@@ -61,6 +61,7 @@ def launch_actions(config, **overrides):
 @pytest.mark.parametrize('overrides', [
     {'mode': 'unknown'}, {'mode': 'localization', 'prior_map': 'missing'},
     {'mode': 'mapping', 'rviz': 'perhaps'},
+    {'output_profile': 'typo'}, {'output_profile': 'navigation', 'rviz': 'true'},
 ])
 def test_invalid_launch_mode_map_or_switch_fails_before_process_creation(tmp_path, overrides):
     """非法模式、地图路径或开关应在创建进程前失败。"""

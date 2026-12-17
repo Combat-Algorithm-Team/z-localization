@@ -46,7 +46,7 @@ def test_overrides_reach_correct_package_without_starting_processes(mode):
     backend = {name: perform_substitutions(context, normalize_to_list_of_substitutions(value))
                for name, value in children[1].launch_arguments}
     assert frontend == {
-        'config': overrides['frontend_config'],
+        'config': overrides['frontend_config'], 'output_profile': 'debug',
         'secondary_timeout': '0.25', 'secondary_recovery_packets': '3',
         **{key: overrides[key] for key in ('dual_profile', 'input_type', 'lidar_topic', 'secondary_lidar_topic',
                                          'point_time_field', 'point_time_scale', 'point_time_absolute',
@@ -55,6 +55,7 @@ def test_overrides_reach_correct_package_without_starting_processes(mode):
                                          'wait_for_start', 'reset_mode', 'coordinated_reset')},
     }
     assert backend == {'config_file': overrides['backend_config'], 'use_uwb': 'false',
+                       'output_profile': 'debug',
                        **{key: overrides[key]
                           for key in ('use_sim_time', 'mode', 'prior_map', 'rviz', 'dual_profile')}}
     # 解析子 launch 的声明，保证组合入口传递的参数仍被目标包接受。
@@ -115,3 +116,22 @@ def test_default_configs_follow_profile(profile, frontend, backend):
     for name, expected in [('frontend_config', frontend), ('backend_config', backend)]:
         path = Path(context.launch_configurations[name])
         assert path.name == expected and path.is_file()
+
+
+@pytest.mark.parametrize('options, expected', [
+    ({}, 'navigation'), ({'rviz': 'true'}, 'debug'), ({'prior_map': '/maps/saved'}, 'debug'),
+    ({'output_profile': 'calibration'}, 'calibration'),
+    ({'output_profile': 'debug'}, 'debug'), ({'dual_profile': 'legacy'}, 'debug'),
+])
+def test_output_profile_is_shared_by_both_nodes(options, expected):
+    context = LaunchContext()
+    context.launch_configurations.update(options)
+    observed = []
+    for action in bringup.generate_launch_description().entities:
+        if isinstance(action, DeclareLaunchArgument):
+            action.execute(context)
+        if isinstance(action, IncludeLaunchDescription):
+            args = dict(action.launch_arguments)
+            if 'output_profile' in args:
+                observed.append(args['output_profile'].perform(context))
+    assert observed == [expected, expected]

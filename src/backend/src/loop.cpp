@@ -351,6 +351,7 @@ LoopCommitSummary Localization::commit(const LoopWork& work,
         return summary;
     }
     const VerifiedLoop& verified = *verification.selected;
+    const bool views = visualization_sink_.trajectoryViewsEnabled();
     VisualizationSnapshot visualization;
     if (!withOutputCommit([&] {
             if (!LocalizationStateMachine::poseTrusted(state_.status()) ||
@@ -383,7 +384,7 @@ LoopCommitSummary Localization::commit(const LoopWork& work,
             }
             summary.applied_correction = updateGraphLocked(/*global_factor_added=*/true);
             last_accepted_loop_index_ = work.latest.index;
-            visualization.loop_edges = loop_edges_;
+            if (views) visualization.loop_edges = loop_edges_;
             if (config_.registration_debug_enabled) {
                 visualization.debug_aligned_source = transformCloud(
                     *verified.aligned_source, verified.target_keyframe.optimized_pose);
@@ -396,7 +397,8 @@ LoopCommitSummary Localization::commit(const LoopWork& work,
             return true;
         }))
         return summary;
-    visualization_sink_.publishVisualization(visualization);
+    if (views || visualization.include_debug_clouds)
+        visualization_sink_.publishVisualization(visualization);
     return summary;
 }
 /// 报告已接受回环的创新统计和全局校正幅度。

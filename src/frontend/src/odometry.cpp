@@ -215,7 +215,7 @@ FrameResult Odometry::process(Time end) {
         return result;
     }
     auto sampled = observations_->build(input_.points(end), filter_.state(), trajectory_,
-                                        {initialization_time_, input_.consumed()}, sampler_);
+                                        {initialization_time_, input_.consumed()}, sampler_, output_rays_);
     UpdateResult update;
     Linearization last_observation;
     State last_linearization;
@@ -298,6 +298,7 @@ FrameResult Odometry::process(Time end) {
     result.angular_velocity = input_.imus().at(end).angular_velocity;
     result.begin = observation_begin;
     result.cloud = std::move(sampled.output);
+    result.rays = std::move(sampled.rays);
     result.matches = last_observation.count;
     result.lidar_updated = update.accepted;
     result.processing_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();

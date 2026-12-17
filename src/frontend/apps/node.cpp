@@ -81,6 +81,11 @@ void OdometryNode::loadParameters() {
     if (path.empty())
         throw std::invalid_argument("config_file is required");
     const auto profile = declare_parameter<std::string>("dual_profile", "legacy");
+    const auto output_profile = declare_parameter<std::string>("output_profile", "debug");
+    if (output_profile != "navigation" && output_profile != "debug" && output_profile != "calibration")
+        throw std::invalid_argument("output_profile must be navigation, debug or calibration");
+    publish_posterior_ = output_profile != "navigation";
+    RCLCPP_INFO(get_logger(), "output_profile=%s", output_profile.c_str());
     frames_.body = declare_parameter<std::string>("body_frame", profile == "adaptive" ? "base_link" : "imu");
     if (profile == "adaptive" && frames_.body != "base_link")
         throw std::invalid_argument("Adaptive requires body_frame=base_link");
@@ -162,7 +167,8 @@ void OdometryNode::setupPublishers() {
         smoother_status_ = create_publisher<std_msgs::msg::String>("/tdt_duet/smoother_status",10);
     if (base_output_) {
         accel_pub_ = create_publisher<geometry_msgs::msg::AccelStamped>("zlio/base_accel", 20);
-        body_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_body", 5);
+        if (publish_posterior_)
+            body_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_body", 5);
         odom_cloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("frontend/cloud_odom", 5);
     }
     if (config_.duet.adaptive()) {
@@ -175,7 +181,8 @@ void OdometryNode::setupPublishers() {
             });
     }
     odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("odometry", rclcpp::QoS(200));
-    posterior_pub_ = create_publisher<nav_msgs::msg::Odometry>("lidar_odometry", rclcpp::QoS(100));
+    if (publish_posterior_)
+        posterior_pub_ = create_publisher<nav_msgs::msg::Odometry>("lidar_odometry", rclcpp::QoS(100));
     frame_pub_ = create_publisher<zlio::msg::FrontendFrame>("frontend/frame",
                                                                                rclcpp::QoS(64));
     prediction_pub_ = create_publisher<zlio::msg::FrontendOdometry>(
@@ -393,17 +400,20 @@ void OdometryNode::onLivox(livox_ros_driver2::msg::CustomMsg::ConstSharedPtr mes
     try {
         if (message->point_num != message->points.size())
             throw std::invalid_argument("Livox point_num does not match the points array size");
-        if (message->points.size() > input_limits_.maximum_lidar_points)
+        if (message->points.size() > input_limits_.maximum_lidar_points ||
+            message->points.size() > (std::size_t{1} << 31))
             throw std::length_error("Livox packet point limit exceeded");
         const Time begin = livox_timebase_ ? static_cast<Time>(message->timebase)
                                            : messageTime(message->header.stamp);
         Scan scan;
         scan.reserve(message->points.size());
         const auto& source = sources_.at(sensor);
-        for (const auto& point : message->points) {
+        for (std::size_t i = 0; i < message->points.size(); ++i) {
+            const auto& point = message->points[i];
             if ((point.tag & 0x30) != 0 && (point.tag & 0x30) != 0x10)
                 continue;
             scan.push_back(source.decode({point.x, point.y, point.z}, begin + point.offset_time));
+            scan.back().source_index = static_cast<std::uint32_t>(i);
         }
         if (sensor && config_.duet.adaptive() && scan.empty()) return;
         queue_->push(std::move(scan));
@@ -514,17 +524,24 @@ sensor_msgs::msg::PointCloud2 OdometryNode::outputCloud(const std::vector<Vec3>&
                                  base_output_ ? &base_output_->imu_from_base : nullptr);
 }
 
-void OdometryNode::publishCurrentCloud(const FrameResult& step, const std_msgs::msg::Header& header) {
+void OdometryNode::publishCurrentCloud(const FrameResult& step, zlio::msg::FrontendFrame& message) {
     if (!base_output_ || step.cloud.empty()) return;
-    if (body_cloud_->get_subscription_count())
-        body_cloud_->publish(outputCloud(step.cloud, header));
-    if (odom_cloud_->get_subscription_count()) {
-        // T_OB * T_BI = T_OW * T_WI. Apply directly in double precision.
-        std::vector<Vec3> world;
-        world.reserve(step.cloud.size());
-        for (const auto& point : step.cloud)
-            world.push_back(base_output_->odom_from_world.apply(step.estimate.state.pose.apply(point)));
-        odom_cloud_->publish(makePointCloudMessage(world, header, frames_.world));
+    const auto& header = message.odometry.header;
+    if (body_cloud_ && body_cloud_->get_subscription_count()) {
+        // Reuse this encoding for the atomic shadow packet when both are requested.
+        message.cloud = outputCloud(step.cloud, header);
+        body_cloud_->publish(message.cloud);
+    }
+    if (!step.rays.empty() && odom_cloud_->get_subscription_count()) {
+        const auto& ow = base_output_->odom_from_world;
+        const auto& wi = step.estimate.state.pose;
+        const Pose oi{ow.rotation * wi.rotation, ow.apply(wi.position)};
+        auto cloud = makeRayCloudMessage(step.cloud, step.rays, header, frames_.world, oi);
+        if (cloud)
+            odom_cloud_->publish(std::move(*cloud));
+        else
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+                                 "skipping invalid odom ray cloud, geometry or source time mismatch");
     }
 }
 
@@ -562,6 +579,7 @@ void OdometryNode::collect(bool flush) {
         odometry_->freezeMapping();
         RCLCPP_INFO(get_logger(), "adaptive: RACE, raw odometry and sequence preserved");
     }
+    odometry_->setOutputRays(odom_cloud_ && odom_cloud_->get_subscription_count() > 0);
     auto results = odometry_->processAvailable(flush);
     if (!odometry_->initialized())
         RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 3000, "initialization: %s", odometry_->initializationStatus().reason.c_str());
@@ -577,7 +595,7 @@ void OdometryNode::collect(bool flush) {
         if (!config_.duet.smooth() && !config_.duet.race()) message.sequence = ++sequence_;
         message.begin = static_cast<builtin_interfaces::msg::Time>(rclcpp::Time(result.begin));
         message.odometry = outputOdometry(result.estimate, result.angular_velocity);
-        publishCurrentCloud(result, message.odometry.header);
+        publishCurrentCloud(result, message);
         message.matches = static_cast<std::uint32_t>(result.matches);
         message.lidar_updated = result.lidar_updated;
         if (result.lag_packet || config_.duet.race() || frozen_) {
@@ -591,7 +609,8 @@ void OdometryNode::collect(bool flush) {
             json << "}";
             status.data=json.str(); duet_status_pub_->publish(status);
             if (config_.duet.race() || frozen_) {
-                posterior_pub_->publish(message.odometry);
+                if (posterior_pub_ && posterior_pub_->get_subscription_count())
+                    posterior_pub_->publish(message.odometry);
                 recent_.push(result);
                 publishRecent(false);
                 continue;
@@ -600,11 +619,13 @@ void OdometryNode::collect(bool flush) {
             if (recent_pub_ && recent_pub_->get_subscription_count() &&
                 message.lidar_updated && !result.cloud.empty()) {
                 message.sequence = ++recent_sequence_;
-                message.cloud = outputCloud(result.cloud, message.odometry.header);
+                if (message.cloud.data.empty())
+                    message.cloud = outputCloud(result.cloud, message.odometry.header);
                 recent_pub_->publish(message);
             }
             if (!config_.duet.adaptive()) message.odometry.header.frame_id = "duet_raw_odom";
-            posterior_pub_->publish(message.odometry);
+            if (posterior_pub_ && posterior_pub_->get_subscription_count())
+                posterior_pub_->publish(message.odometry);
             {
                 std::lock_guard<std::mutex> lock(smoother_mutex_);
                 if (smoother_queue_.size()>=256) throw InputDiscontinuity("fixed-lag input backlog exceeded 256 windows");
@@ -635,7 +656,8 @@ void OdometryNode::collect(bool flush) {
                 <<"],\"front_ms\":"<<result.processing_ms<<",\"updated\":"<<(result.lidar_updated?"true":"false")<<"}";
             std_msgs::msg::String status;status.data=json.str();duet_status_pub_->publish(status);
         }
-        posterior_pub_->publish(message.odometry);
+        if (posterior_pub_ && posterior_pub_->get_subscription_count())
+            posterior_pub_->publish(message.odometry);
         frame_pub_->publish(message);
     }
     if (flush && (config_.duet.race() || frozen_)) publishRecent(true);

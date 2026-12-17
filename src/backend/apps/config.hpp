@@ -102,6 +102,8 @@ struct WorldCloudOutputParameters {
 /// 汇集后端核心参数与 ROS 接口配置。
 struct NodeConfig {
     Config runtime;
+    // Direct backend invocations keep their existing visualization controls.
+    std::string output_profile = "debug";
     RosInputParameters input;
     DescriptorParameters descriptor;
     MapStorageParameters maps;

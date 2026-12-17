@@ -54,16 +54,23 @@ visualization_msgs::msg::Marker loopMarker(const std::vector<Keyframe>& keyframe
 }  // namespace
 
 /// 将当前轨迹及已提交回环边转换为按需启用的可视化消息。
-void Publisher::publishVisualizationImpl(const VisualizationSnapshot& visualization) {
-    const bool path_output =
-        parameters_.visualization.publish_paths && (odom_path_pub_ || optimized_path_pub_);
-    const bool loop_output = static_cast<bool>(loop_marker_pub_);
-    const bool debug_output = visualization.include_debug_clouds &&
-                              ((aligned_source_pub_ && visualization.debug_aligned_source) ||
-                               (target_pub_ && visualization.debug_target));
-    if (!path_output && !loop_output && !debug_output) {
-        return;
+void Publisher::publishVisualizationImpl(const VisualizationSnapshot* update) {
+    std::lock_guard<std::mutex> lock(view_mutex_);
+    if (update) {
+        odom_pending_ = static_cast<bool>(odom_path_pub_);
+        optimized_pending_ = static_cast<bool>(optimized_path_pub_);
+        loops_pending_ = static_cast<bool>(loop_marker_pub_);
     }
+    const bool odom = odom_pending_ && odom_path_pub_->get_subscription_count();
+    const bool optimized = optimized_pending_ && optimized_path_pub_->get_subscription_count();
+    const bool loops = loops_pending_ && loop_marker_pub_->get_subscription_count();
+    const bool debug = update && update->include_debug_clouds;
+    const bool source = debug && update->debug_aligned_source && aligned_source_pub_ &&
+                        aligned_source_pub_->get_subscription_count();
+    const bool target = debug && update->debug_target && target_pub_ &&
+                        target_pub_->get_subscription_count();
+    if (!odom && !optimized && !loops && !source && !target) return;
+    // 首位订阅者可能在停车后到达。只在确实需要发送时才捕获整条轨迹。
     const auto snapshot = controller_->mapSnapshot(/*trajectory_only=*/true);
     if (!snapshot || snapshot->epoch != controller_->activeEpoch()) return;
     const auto& keyframes = snapshot->frames;
@@ -72,13 +79,13 @@ void Publisher::publishVisualizationImpl(const VisualizationSnapshot& visualizat
     const builtin_interfaces::msg::Time stamp = keyframes.empty()
                                                     ? builtin_interfaces::msg::Time{}
                                                     : stampFromSec(keyframes.back().timestamp);
-    if (parameters_.visualization.publish_paths && (odom_path_pub_ || optimized_path_pub_)) {
+    if (odom || optimized) {
         nav_msgs::msg::Path odom_path;
         nav_msgs::msg::Path optimized_path;
         // 将原始 odom 轨迹整体对齐到同一快照的 map 系，保留其相对几何形状。
         Eigen::Matrix4d map_from_odom = Eigen::Matrix4d::Identity();
-        if (!keyframes.empty() && (!parameters_.runtime.adaptive.enabled ||
-                                   parameters_.runtime.adaptive.startup_uwb)) {
+        if (odom && !keyframes.empty() && (!parameters_.runtime.adaptive.enabled ||
+                                           parameters_.runtime.adaptive.startup_uwb)) {
             const Keyframe& latest = keyframes.back();
             map_from_odom = latest.optimized_pose * latest.odom_pose.inverse();
         }
@@ -86,55 +93,59 @@ void Publisher::publishVisualizationImpl(const VisualizationSnapshot& visualizat
         optimized_path.header.frame_id = parameters_.input.map_frame;
         odom_path.header.stamp = stamp;
         optimized_path.header.stamp = stamp;
+        if (odom) odom_path.poses.reserve(keyframes.size());
+        if (optimized) optimized_path.poses.reserve(keyframes.size());
         for (const Keyframe& keyframe : keyframes) {
             const auto keyframe_stamp = stampFromSec(keyframe.timestamp);
             // 原始 odom 轨迹只连接当前代次，避免将重置前后的不同原点混在一起。
-            if (keyframe.epoch == keyframes.back().epoch) {
+            if (odom && keyframe.epoch == keyframes.back().epoch) {
                 odom_path.poses.push_back(matrixToPoseStamped(map_from_odom * keyframe.odom_pose,
                                                               parameters_.input.map_frame,
                                                               keyframe_stamp));
             }
-            optimized_path.poses.push_back(matrixToPoseStamped(
-                keyframe.optimized_pose, parameters_.input.map_frame, keyframe_stamp));
+            if (optimized)
+                optimized_path.poses.push_back(matrixToPoseStamped(
+                    keyframe.optimized_pose, parameters_.input.map_frame, keyframe_stamp));
         }
-        if (odom_path_pub_) {
+        if (odom) {
             odom_path_pub_->publish(odom_path);
+            odom_pending_ = false;
         }
-        if (optimized_path_pub_) {
+        if (optimized) {
             optimized_path_pub_->publish(optimized_path);
+            optimized_pending_ = false;
         }
     }
-    if (loop_marker_pub_) {
-        loop_marker_pub_->publish(
-            loopMarker(keyframes, visualization.loop_edges, parameters_.input.map_frame, stamp));
+    if (loops) {
+        const auto deferred = update ? VisualizationSnapshot{} : controller_->visualization();
+        const auto& edges = update ? update->loop_edges : deferred.loop_edges;
+        loop_marker_pub_->publish(loopMarker(keyframes, edges, parameters_.input.map_frame, stamp));
+        loops_pending_ = false;
     }
-    if (visualization.include_debug_clouds && aligned_source_pub_ &&
-        visualization.debug_aligned_source) {
+    if (source) {
         aligned_source_pub_->publish(
-            toRosCloud(*transformCloud(*visualization.debug_aligned_source, snapshot->field_from_graph),
+            toRosCloud(*transformCloud(*update->debug_aligned_source, snapshot->field_from_graph),
                        parameters_.input.map_frame, stamp));
     }
-    if (visualization.include_debug_clouds && target_pub_ && visualization.debug_target) {
+    if (target) {
         target_pub_->publish(
-            toRosCloud(*transformCloud(*visualization.debug_target, snapshot->field_from_graph),
+            toRosCloud(*transformCloud(*update->debug_target, snapshot->field_from_graph),
                        parameters_.input.map_frame, stamp));
     }
 }
 
-/// 按配置分辨率构建并发布不可变先验地图。
-void Publisher::publishPriorMap() {
-    if (!prior_map_pub_ || prior_map_.empty()) {
-        return;
+/// 未订阅时跳过地图合成。先验只需生成一次，后续读者通过 transient_local 取回。
+void Publisher::publishMapViews() {
+    if (trajectoryViewsEnabled())
+        publishVisualizationImpl(nullptr);
+    if (!prior_published_ && prior_map_pub_ && prior_map_pub_->get_subscription_count() &&
+        !prior_map_.empty()) {
+        const auto map = prior_map_.buildOptimizedMap(parameters_.maps.prior_voxel);
+        prior_map_pub_->publish(toRosCloud(*map, parameters_.input.map_frame, timeToMsg(node_.now())));
+        prior_published_ = true;
     }
-    const Cloud::Ptr map = prior_map_.buildOptimizedMap(parameters_.maps.prior_voxel);
-    prior_map_pub_->publish(toRosCloud(*map, parameters_.input.map_frame, timeToMsg(node_.now())));
-}
-
-/// 按配置分辨率构建并发布运行轨迹地图。
-void Publisher::publishRuntimeMap() {
-    if (!runtime_map_pub_ || trajectory_.empty()) {
+    if (!runtime_map_pub_ || !runtime_map_pub_->get_subscription_count() || trajectory_.empty())
         return;
-    }
     const auto snapshot = controller_->mapSnapshot(/*trajectory_only=*/false);
     if (!snapshot || snapshot->frames.empty()) return;
     const Cloud::Ptr map = KeyframeMap::buildOptimizedMapFromSnapshot(
@@ -187,7 +198,7 @@ void Publisher::publishMapAxes() {
 void Publisher::publishWorldCloud(const FrontendFrame& frame,
                                   const LocalizationProjection& projection,
                                   const builtin_interfaces::msg::Time& stamp) {
-    if (!world_cloud_pub_ || !frame.cloud_local) {
+    if (!world_cloud_pub_ || !frame.cloud_local || !world_cloud_pub_->get_subscription_count()) {
         return;
     }
     if ((projection.status == LocalizationStatus::Initializing &&

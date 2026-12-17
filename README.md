@@ -22,6 +22,39 @@ colcon test-result --verbose
 - `/odometry` 为 odom → base_link。前端计算转轴位置和速度，后端应用单位车体外参。
 - `/zlio/base_accel` 使用 `geometry_msgs/msg/AccelStamped`。按同一时间戳与里程计配对。线加速度在 base_link 表达，已去偏、补重力、补向心和切向项。角加速度采用前后各两帧陀螺中心差分，200 Hz 下延后约 10 ms 发布。固定外参输出的朝向随传感器支架转动。
 
+## 选择输出话题
+
+组合入口不传先验图且使用默认 Adaptive、不开 RViz 时，默认 `output_profile:=navigation`。该参数在启动时读取，独立启动前端和后端时须用同一档。独立入口、非 Adaptive、指定先验图或 `rviz:=true` 默认使用 `debug`。RViz 与其他档位同时指定会报错。
+
+| 输出 | navigation | calibration | debug |
+|---|---|---|---|
+| 实时去畸变云 `/frontend/cloud_odom`、预测 `/odometry`、定位 `/localization/odometry`、TF、加速度、状态 | 保留 | 保留 | 保留 |
+| 车体系 `/frontend/cloud_body`、同戳后验 `/lidar_odometry` | 关闭 | 开启 | 开启 |
+| 累计地图、轨迹、回环连线和可视化标记 | 关闭 | 关闭 | 按 YAML |
+| Adaptive 的 `/backend_node/causal_pose` 和 `/backend_node/graph_pose` | 关闭 | 关闭 | 开启 |
+| 世界云 `/localization/lio_world_cloud` | 按 YAML | 按 YAML | 按 YAML |
+
+表中为 TMNT 无先验组合入口。标定地面用 `ros2 launch zlio bringup.launch.py output_profile:=calibration`，排查内部图时用 `output_profile:=debug`。查看实际档位可执行 `ros2 param get /zlio output_profile` 和 `ros2 param get /backend_node output_profile`。HERO 中的 `/body/pose`、`/body/odometry` 由父工作区的兼容节点提供。
+
+- 关闭输出不改变自车过滤、车体坐标、滑窗或回环。后端仍使用 `/frontend/frame`、`/frontend/odometry` 和会话信息。近期评分另用 `/frontend/recent_frame` 携带同戳后验和体坐标点，不依赖公开的车体系云。
+- 默认保留 DOGMap 使用的 `/localization/lio_world_cloud`。这是退窗后的低频子图。只有将所有使用者迁至实时增强云之后，才可在后端配置中设置 `output.world_cloud.enabled: false`。关闭历史可视化不影响地图保存服务。
+- 前端按订阅情况准备增强字段和独立的车体系输出。后端在有订阅时才转换世界云、合成累计地图或构造完整路径。调试档停车后首次订阅路径时，可等待一个地图发布周期。查看已缓存的静态图或路径请使用 transient local QoS。
+
+### 实时增强云
+
+`/frontend/cloud_odom` 为 `sensor_msgs/msg/PointCloud2`，默认坐标系 `odom`，三档格式相同。每点 32 字节，字段如下。
+
+| 字节偏移 | 字段 | 类型 | 含义 |
+|---|---|---|---|
+| 0、4、8 | `x`、`y`、`z` | float32 | 保留回波的去畸变端点，m |
+| 12、16、20 | `origin_x`、`origin_y`、`origin_z` | float32 | 同一雷达采样时的光心，m |
+| 24 | `time_offset_ns` | int32 | 相对云头时间的偏移，ns，非正 |
+| 28 | `source_id` | uint32 | 最高位为雷达编号（主 0，副 1），低 31 位为原输入包内从 0 开始的点序号 |
+
+1. 每个输出体素保留实际回波，沿用逐点插值姿态和该雷达外参。光心和端点用同一个后验变换到 odom。射线清除应从光心指向端点，若换系须一起变换两者。
+2. 使用整数计算 `sample_ns = header.stamp.sec * 1000000000 + header.stamp.nanosec + time_offset_ns`。在同一 `/frontend/session` 的 `(instance_id, epoch)` 内，按 `(sample_ns, source_id)` 去重。发生重置、换代或回放重启时清空缓存。序号来自原始 PointCloud2 行优先索引或 CustomMsg 过滤前的索引，单用序号会跨包重复。此约定要求同一雷达的源时间正常单调。
+3. 读取 XYZ 时按字段名和 `point_step` 解码。Humble Python 可用 `p = sensor_msgs_py.point_cloud2.read_points(msg, field_names=['x', 'y', 'z'])`，再按 `p['x']` 等取值。旧版 `read_points_numpy` 可能拒绝含整数元数据的消息。增强云比旧版单路 XYZ 云大，减少发布者数量不保证带宽等比例下降。
+
 ## 无先验运行
 
 ```bash
@@ -55,7 +88,7 @@ adaptive:
 - [参考索引](src/backend/src/reference_index.cpp) 将最近 6 幅子图与历史分开。历史候选默认先隔离 5 s，再按 0.25 m 细格检查跨时刻、跨视角复见。保留每 5 幅中的第 1 幅与合格尾部 6 幅并去重，不删原图节点。回环后重投影，未确认的新几何留在候选区。参考与回退记录只在当前内存会话内有效。
 - [近期评分](src/backend/src/shadow_matcher.cpp) 默认每 0.4 s 至多一次，参考重建间隔 0.8 s，全图统计间隔 5 s。先按近邻选取至多 6 幅，支持不足时按新增覆盖重选。每次配准最多 16 步，同时检查点面残差、法向、水平弱约束和 3 个不重叠查询窗口的一致性。评分结果不写入里程计、位姿图或 TF。
 - `/backend_node/adaptive_state` 是分号分隔的键值串。分开读取 `alignment`、`tracking`、`coverage`、`write_policy`。未配置必访区时覆盖为 `UNKNOWN`。UWB 关闭时 `global_ready=false`。用 `epoch` 和 `score_id` 去重，以 `score_stamp`、`score_received_ns` 对应实际查询，`effective_ns` 表示生成发布记录的时刻。统计刷新可能沿用上次评分。看 `reference_version`、`reference_graph`、`references`、`reason`、`weak_direction`、`ratio`、`queue` 和耗时定位问题。
-- `/backend_node/causal_pose` 为 JSON 字符串，记录同一输出快照中的原始位姿、内部图位姿、锚点、版本、代次、源戳及接收和生效时间。位姿数组为 `[x,y,z,qx,qy,qz,qw]`。内部位姿按 `X_k * inverse(O_k) * O(t)` 复算。首个有效锚点之前没有该诊断。配套 `/backend_node/graph_pose` 的坐标系为 `zlio_graph`，不新增 TF。
+- 在 `output_profile:=debug` 下，`/backend_node/causal_pose` 为 JSON 字符串，记录同一输出快照中的原始位姿、内部图位姿、锚点、版本、代次、源戳及接收和生效时间。位姿数组为 `[x,y,z,qx,qy,qz,qw]`。内部位姿按 `X_k * inverse(O_k) * O(t)` 复算。首个有效锚点之前没有该诊断。配套 `/backend_node/graph_pose` 的坐标系为 `zlio_graph`，不新增 TF。
 
 ### 恢复操作
 

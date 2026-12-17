@@ -294,7 +294,8 @@ void Localization::commit(const RecoveryWork& work, const RecoveryResult& result
         return;
     publishState();
     if (matched) {
-        visualization_sink_.publishVisualization(visualization());
+        if (visualization_sink_.trajectoryViewsEnabled())
+            visualization_sink_.publishVisualization(visualization());
         BACKEND_INFO_STREAM("localization state -> "
                             << LocalizationStateMachine::statusName(transition.current) << " ("
                             << transition.reason << ", source_frames=" << work.accumulated_frames

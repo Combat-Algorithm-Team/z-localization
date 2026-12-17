@@ -113,6 +113,7 @@ def generate_launch_description():
         'use_sim_time': 'false',
         'rviz': 'false',
         'dual_profile': 'legacy',
+        'output_profile': 'debug',
         'use_uwb': 'false',
         'mode': 'config',
         'prior_map': ''
@@ -122,6 +123,11 @@ def generate_launch_description():
     def setup(context):
         args = {key: LaunchConfiguration(key).perform(context) for key in defaults}
         params = load_params(args['config_file'])
+        if args['output_profile'] not in ('navigation', 'debug', 'calibration'):
+            raise ValueError('output_profile must be navigation, debug or calibration')
+        if launch_bool(args['rviz']) and args['output_profile'] != 'debug':
+            raise ValueError('rviz requires output_profile:=debug')
+        params['output_profile'] = args['output_profile']
         if args['mode'] not in ('config', 'mapping', 'localization'):
             raise ValueError('mode must be config, mapping or localization')
         if args['mode'] != 'config':

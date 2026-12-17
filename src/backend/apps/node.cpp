@@ -335,7 +335,7 @@ void LocalizationNode::maintenanceCallback() {
 /// 按配置周期发布当前运行轨迹地图。
 void LocalizationNode::mapPublishCallback() {
     invoke(
-        "runtime map publication", [&] { publisher_.publishRuntimeMap(); }, FailurePolicy::Skip);
+        "optional map publication", [&] { publisher_.publishMapViews(); }, FailurePolicy::Skip);
 }
 
 /// 处理地图保存请求并返回当前能力和提交操作的结果。

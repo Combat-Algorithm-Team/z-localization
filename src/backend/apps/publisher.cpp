@@ -135,9 +135,10 @@ void Publisher::publishOdometry(const nav_msgs::msg::Odometry& input,
 /// 将已接纳的 UWB 位置转换为诊断标记，普通显示异常跳过本次输出。
 void Publisher::publishUwb(const geometry_msgs::msg::PoseStamped& pose) {
     publishOptional("UWB visualization", [&] {
+        if (!uwb_marker_pub_) return;
         const rclcpp::Time stamp(pose.header.stamp);
         const std::optional<Eigen::Vector3d> position_map = controller_->latestUwbBodyPositionMap();
-        if (!uwb_marker_pub_ || !position_map.has_value()) {
+        if (!position_map.has_value()) {
             return;
         }
         visualization_msgs::msg::Marker marker;
@@ -211,6 +212,6 @@ void Publisher::resetInput() {
 
 /// 将可视化输出隔离在可选发布的失败边界内。
 void Publisher::publishVisualization(const VisualizationSnapshot& visualization) {
-    publishOptional("trajectory visualization", [&] { publishVisualizationImpl(visualization); });
+    publishOptional("trajectory visualization", [&] { publishVisualizationImpl(&visualization); });
 }
 }  // namespace backend::ros

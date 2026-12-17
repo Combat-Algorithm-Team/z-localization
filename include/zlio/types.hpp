@@ -68,6 +68,14 @@ struct Point {
     Time time = 0;
     std::uint64_t id = 0;
     std::uint8_t sensor = 0;
+    std::uint32_t source_index = 0;  // 单路原始消息内的序号，排序、过滤前记录。
+};
+
+/// 选中回波的光心与端点同处参考时刻 IMU 系。联合键为前端代次、采样时刻及来源编号。
+struct RayOrigin {
+    Vec3 origin;
+    Time time;
+    std::uint32_t source_id;  // 最高位为主副雷达编号，低 31 位为原始消息内序号。
 };
 using Scan = std::vector<Point>;
 

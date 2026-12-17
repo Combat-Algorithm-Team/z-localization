@@ -33,6 +33,7 @@ struct FrameResult {
     std::vector<Vec3> cloud;  // 本次新增回波，已去畸变至 estimate 的 IMU 坐标系。
     std::size_t matches = 0;
     bool lidar_updated = false;
+    std::vector<RayOrigin> rays;  // 按需构建，空或与 cloud 同序一一对应。
 };
 /// 管理激光惯性估计的完整处理流程。
 class Odometry {
@@ -47,6 +48,10 @@ public:
         if (config_.duet.adaptive()) config_.duet.profile = DualProfile::Race;
     }
     void setOutputResolution(double resolution);
+    /// 在前端工作线程按订阅情况开关当前云的逐点光心，保留原始点云及滑窗路径。
+    void setOutputRays(bool enabled) {
+        output_rays_ = enabled && (config_.duet.adaptive() || config_.duet.race());
+    }
     /// 在停止准入并汇合工作线程后重设位置与航向，保留物理速度、重力对齐及 IMU 偏置。
     /// 同步变换协方差并清空地图与观测历史；未初始化或缺少惯性历史时返回 false。
     bool resetWarm();
@@ -92,6 +97,7 @@ private:
     std::vector<MapPoint> lag_seed_;
     PlaneLinearizer linearizer_;
     bool initialized_ = false;
+    bool output_rays_ = false;
     double output_resolution_ = 0;
     Time initialization_time_ = 0;
     Vec3 gravity_;

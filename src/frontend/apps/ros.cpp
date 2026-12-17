@@ -188,6 +188,48 @@ sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& poi
     }
     return cloud;
 }
+
+std::optional<sensor_msgs::msg::PointCloud2> makeRayCloudMessage(
+    const std::vector<Vec3>& points, const std::vector<RayOrigin>& rays,
+    const std_msgs::msg::Header& header, const std::string& frame, const Pose& odom_from_imu) {
+    using Field = sensor_msgs::msg::PointField;
+    struct PackedRay {
+        float x, y, z, origin_x, origin_y, origin_z;
+        std::int32_t time_offset_ns;
+        std::uint32_t source_id;
+    };
+    static_assert(sizeof(PackedRay) == 32);
+    if (points.empty() || points.size() != rays.size() ||
+        points.size() > std::numeric_limits<std::uint32_t>::max() / sizeof(PackedRay))
+        return std::nullopt;
+
+    sensor_msgs::msg::PointCloud2 out;
+    out.header = header;
+    out.header.frame_id = frame;
+    out.height = 1;
+    out.is_dense = true;
+    sensor_msgs::PointCloud2Modifier modifier(out);
+    modifier.setPointCloud2Fields(8,
+        "x", 1, Field::FLOAT32, "y", 1, Field::FLOAT32, "z", 1, Field::FLOAT32,
+        "origin_x", 1, Field::FLOAT32, "origin_y", 1, Field::FLOAT32, "origin_z", 1, Field::FLOAT32,
+        "time_offset_ns", 1, Field::INT32, "source_id", 1, Field::UINT32);
+    modifier.resize(points.size());
+    const Time end = messageTime(header.stamp);
+    const Mat3 rotation = odom_from_imu.rotation.toRotationMatrix();
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& ray = rays[i];
+        if (ray.time > end || ray.time < end + std::numeric_limits<std::int32_t>::min())
+            return std::nullopt;
+        const Eigen::Vector3f p = (rotation * points[i] + odom_from_imu.position).cast<float>();
+        const Eigen::Vector3f o = (rotation * ray.origin + odom_from_imu.position).cast<float>();
+        if (!p.allFinite() || !o.allFinite()) return std::nullopt;
+        const PackedRay sample{p.x(), p.y(), p.z(), o.x(), o.y(), o.z(),
+                               static_cast<std::int32_t>(ray.time - end), ray.source_id};
+        std::memcpy(out.data.data() + i * sizeof(sample), &sample, sizeof(sample));
+    }
+    return out;
+}
+
 namespace {
 using Field = sensor_msgs::msg::PointField;
 using Cloud = sensor_msgs::msg::PointCloud2;
@@ -293,6 +335,7 @@ Scan decodeFloatCloud(const Cloud& cloud, const CloudFields& fields, Time base, 
             output.push_back(source.decode(
                 {readValue<float>(data, *fields.x), readValue<float>(data, *fields.y),
                  readValue<float>(data, *fields.z)}, acquired));
+            output.back().source_index = static_cast<std::uint32_t>(output.size() - 1);
         }
     return output;
 }
@@ -302,7 +345,7 @@ Scan decodeFloatCloud(const Cloud& cloud, const CloudFields& fields, Time base, 
 Scan PointCloudDecoder::decode(const Cloud& cloud, const LidarSource& source) const {
     validateCloud(cloud);
     const auto count = static_cast<std::size_t>(cloud.width) * cloud.height;
-    if (count > format_.maximum_points)
+    if (count > format_.maximum_points || count > (std::size_t{1} << 31))
         throw std::length_error("PointCloud2 packet point limit exceeded");
     const CloudFields fields{findField(cloud, "x"), findField(cloud, "y"), findField(cloud, "z"),
                              findField(cloud, format_.time_field)};
@@ -330,6 +373,7 @@ Scan PointCloudDecoder::decode(const Cloud& cloud, const LidarSource& source) co
             const auto value = [&](const Field* field) { return readField(data, field); };
             const Time acquired = acquisitionTime(base, value(fields.time) * format_.time_scale);
             output.push_back(source.decode({value(fields.x), value(fields.y), value(fields.z)}, acquired));
+            output.back().source_index = static_cast<std::uint32_t>(output.size() - 1);
         }
     }
     return output;

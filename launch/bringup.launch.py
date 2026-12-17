@@ -17,6 +17,16 @@ class ProfileConfig(Substitution):
         return self.names[LaunchConfiguration('dual_profile').perform(context) == 'adaptive']
 
 
+class DefaultOutput(Substitution):
+    def perform(self, context):
+        # Preserve existing diagnostic launches including explicit RViz and prior maps.
+        args = context.launch_configurations
+        if (args['dual_profile'] == 'adaptive' and not args['prior_map']
+                and args['rviz'].lower() in ('false', '0', 'off', 'no')):
+            return 'navigation'
+        return 'debug'
+
+
 class FrontendProfile(Substitution):
     def perform(self, context):
         profile = LaunchConfiguration('dual_profile').perform(context)
@@ -63,7 +73,8 @@ def generate_launch_description():
         'coordinated_reset': 'true',
         'mode': 'mapping',
         'prior_map': '',
-        'rviz': 'false'
+        'rviz': 'false',
+        'output_profile': DefaultOutput(),
     }
     args = {key: LaunchConfiguration(key) for key in defaults}
     return LaunchDescription(
@@ -86,6 +97,7 @@ def generate_launch_description():
                     **{
                         key: args[key]
                         for key in (
+                            'output_profile',
                             'input_type',
                             'lidar_topic',
                             'secondary_lidar_topic',
@@ -112,7 +124,7 @@ def generate_launch_description():
                 ),
                 launch_arguments={
                     'config_file': args['backend_config'],
-                    **{key: args[key] for key in ('use_sim_time', 'mode', 'prior_map', 'rviz', 'dual_profile', 'use_uwb')}
+                    **{key: args[key] for key in ('use_sim_time', 'mode', 'prior_map', 'rviz', 'dual_profile', 'use_uwb', 'output_profile')}
                 }.items()
             )
         ]

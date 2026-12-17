@@ -20,6 +20,7 @@ def generate_launch_description():
         'config': PathJoinSubstitution([FindPackageShare('zlio'), 'config', 'lio.yaml']),
         'input_type': 'pointcloud2',
         'dual_profile': 'legacy',
+        'output_profile': 'debug',
         'lidar_topic': '/sensors/primary/points',
         'secondary_lidar_topic': '/sensors/secondary/points',
         'secondary_timeout': '0.25',
@@ -38,7 +39,7 @@ def generate_launch_description():
         'coordinated_reset': 'false',
     }
     types = {
-        'secondary_timeout': float, 'secondary_recovery_packets': int,
+        'output_profile': str, 'secondary_timeout': float, 'secondary_recovery_packets': int,
         'imu_acceleration_scale': float, 'point_time_scale': float,
         'point_time_absolute': bool, 'publish_tf': bool, 'use_sim_time': bool,
         'wait_for_start': bool, 'coordinated_reset': bool,

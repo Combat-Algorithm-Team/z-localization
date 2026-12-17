@@ -333,7 +333,7 @@ bool Localization::ingestFrame(const FrontendFrame& frame,
     if (state_changed) {
         publishState();
     }
-    if (trajectory_changed) {
+    if (trajectory_changed && visualization_sink_.trajectoryViewsEnabled()) {
         visualization_sink_.publishVisualization(visualization());
     }
     return true;

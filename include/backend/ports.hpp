@@ -84,6 +84,8 @@ class VisualizationSink {
 public:
     /// 释放可视化发布端口资源。
     virtual ~VisualizationSink() = default;
+    /// 禁用轨迹视图时，避免在每个已提交关键帧复制回环列表。
+    virtual bool trajectoryViewsEnabled() const { return true; }
     /// 发布已冻结的轨迹、回环边及调试几何快照。
     virtual void publishVisualization(const VisualizationSnapshot& visualization) = 0;
 };

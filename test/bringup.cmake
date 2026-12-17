@@ -26,3 +26,8 @@ add_launch_test(test/bringup/test_dual_pipeline.py TARGET bringup_adaptive_livox
     LABELS "ros;integration;dual")
 set_tests_properties(bringup_adaptive_livox_test PROPERTIES
     ENVIRONMENT "ZLIO_TEST_CUSTOM=1;ZLIO_TEST_ADAPTIVE=1;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_logs")
+
+add_launch_test(test/bringup/test_dual_pipeline.py TARGET bringup_navigation_output_test TIMEOUT 150
+    LABELS "ros;integration;dual")
+set_tests_properties(bringup_navigation_output_test PROPERTIES
+    ENVIRONMENT "ZLIO_TEST_NAVIGATION=1;ZLIO_TEST_ADAPTIVE=1;ROS_LOG_DIR=${CMAKE_CURRENT_BINARY_DIR}/ros_logs")
