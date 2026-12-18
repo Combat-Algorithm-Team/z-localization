@@ -117,9 +117,8 @@ bool Odometry::secondaryConsistent(const Scan& probe) const {
     std::size_t inliers = 0;
     const Mat3 covariance = Mat3::Identity() * std::pow(config_.map.range_sigma, 2);
     for (const auto& p : probe) {
-        const double range = p.position.norm();
-        if (p.sensor != 1 || !std::isfinite(range) || range < config_.minimum_range ||
-            range > config_.maximum_range)
+        if (p.sensor != 1 ||
+            !validReturn(p.position, config_.minimum_range, config_.maximum_range))
             continue;
         while (segment != trajectory_.end() && segment->end().time < p.time) ++segment;
         if (segment == trajectory_.end() || segment->start().time > p.time) continue;

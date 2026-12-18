@@ -5,8 +5,9 @@ base_from_primary:
   translation: [0.0016750841047803475, 0.16613675334688524, 0.22373502449890945]
 sensor:
   gravity: 9.81
-  minimum_range: 0.5
   maximum_range: 100.0
+  # base_link 转轴全高度自车圆柱，米。与 DOGMap 的 self_radius 同步。
+  self_radius: 0.38
   body_from_lidar:
     rotation_xyzw:
     - 0

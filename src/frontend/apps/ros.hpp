@@ -5,6 +5,8 @@
 #pragma once
 
 #include <builtin_interfaces/msg/time.hpp>
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <deque>
 #include <geometry_msgs/msg/accel_stamped.hpp>
@@ -57,24 +59,38 @@ private:
     std::deque<Sample> samples_;
 };
 
-/// 每路雷达初始化一次。只保存 T_base_sensor 的前两行，解码时直接判断 XY 圆域。
+/// 每路雷达初始化一次。先判断车心圆域，仅对局部遮罩候选点计算车体系高度。
 struct LidarSource {
-    static constexpr double radius = 0.30f;  // 包含 FLOAT32 表示的 0.30 m 边界。
+    double radius_squared = 0.;
     std::uint8_t sensor = 0;
     bool masked = false;
-    Eigen::Matrix<double, 2, 3> xy = Eigen::Matrix<double, 2, 3>::Zero();
-    Eigen::Vector2d offset = Eigen::Vector2d::Zero();
+    Mat3 rotation = Mat3::Identity();
+    Vec3 offset = Vec3::Zero();
+    std::optional<std::array<double, 6>> self_box;
 
-    void configure(const Pose& base_from_sensor) {
-        xy = base_from_sensor.rotation.toRotationMatrix().topRows<2>();
-        offset = base_from_sensor.position.head<2>();
+    void configure(const Pose& base_from_sensor, double radius,
+                   std::optional<std::array<double, 6>> box = std::nullopt) {
+        // 包含输入点 FLOAT32 对半径边界的舍入。精确判断只需两行投影。
+        const double limit = std::max(radius, static_cast<double>(static_cast<float>(radius)));
+        radius_squared = limit * limit;
+        rotation = base_from_sensor.rotation.toRotationMatrix();
+        offset = base_from_sensor.position;
+        self_box = box;
         masked = true;
     }
 
     bool contains(const Vec3& p) const {
-        const double x = xy(0, 0) * p.x() + xy(0, 1) * p.y() + xy(0, 2) * p.z() + offset.x();
-        const double y = xy(1, 0) * p.x() + xy(1, 1) * p.y() + xy(1, 2) * p.z() + offset.y();
-        return x * x + y * y <= radius * radius;
+        const double x = rotation.row(0).dot(p) + offset.x();
+        // 圆柱在车体 X 轴上的投影为 [-r, r]。超出时无需计算 Y。
+        const double xx = x * x;
+        if (xx > radius_squared && !self_box) return false;
+        const double y = rotation.row(1).dot(p) + offset.y();
+        if (xx + y * y <= radius_squared) return true;
+        if (!self_box) return false;
+        const auto& b = *self_box;
+        if (x < b[0] || x > b[3] || y < b[1] || y > b[4]) return false;
+        const double z = rotation.row(2).dot(p) + offset.z();
+        return b[2] <= z && z <= b[5];
     }
 
     Point decode(Vec3 p, Time time) const {
@@ -113,7 +129,7 @@ sensor_msgs::msg::PointCloud2 makePointCloudMessage(const std::vector<Vec3>& poi
                                                     const std::string& body_frame,
                                                     const Pose* imu_from_base = nullptr);
 
-/// 同步变换每条射线的端点和采样光心。时间相对后验戳，保持整数纳秒。
+/// 同步变换每条射线的端点和分组光心。时间相对后验戳，保持整数纳秒。
 std::optional<sensor_msgs::msg::PointCloud2> makeRayCloudMessage(
     const std::vector<Vec3>& points, const std::vector<RayOrigin>& rays,
     const std_msgs::msg::Header& header, const std::string& frame, const Pose& odom_from_imu);

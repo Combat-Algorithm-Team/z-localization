@@ -97,9 +97,12 @@ void OdometryNode::loadParameters() {
     if (base_from_primary) {
         const auto& bp = *base_from_primary;
         const auto& ps = config_.duet.primary_from_secondary;
-        sources_[0].configure(bp);
-        sources_[1].configure({bp.rotation * ps.rotation, bp.apply(ps.position)});
-        RCLCPP_INFO(get_logger(), "base_link XY self filter: radius %.2f m, all heights", LidarSource::radius);
+        sources_[0].configure(bp, config_.self_radius, config_.self_box);
+        sources_[1].configure({bp.rotation * ps.rotation, bp.apply(ps.position)},
+                              config_.self_radius, config_.self_box);
+        if (config_.self_box)
+            RCLCPP_INFO(get_logger(), "base_link local self_box enabled");
+        RCLCPP_INFO(get_logger(), "base_link XY self filter: radius %.3f m, all heights", config_.self_radius);
     } else if (output_base) {
         throw std::invalid_argument("base_link output requires base_from_primary");
     } else {

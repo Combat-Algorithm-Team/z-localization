@@ -99,10 +99,14 @@ void require(const YAML::Node& node, const char* key, const char* path) {
 void readSensor(const YAML::Node& node, Config& config) {
     require(node, "gravity", "sensor.gravity");
     require(node, "body_from_lidar", "sensor.body_from_lidar");
-    checkKeys(node, {"gravity", "minimum_range", "maximum_range", "body_from_lidar"});
+    checkKeys(node, {"gravity", "minimum_range", "maximum_range", "self_radius", "self_box",
+                     "body_from_lidar"});
     read(node, "gravity", config.gravity);
     read(node, "minimum_range", config.minimum_range);
     read(node, "maximum_range", config.maximum_range);
+    read(node, "self_radius", config.self_radius);
+    if (node["self_box"])
+        read(node, "self_box", config.self_box.emplace());
     const auto extrinsic = node["body_from_lidar"];
     require(extrinsic, "translation", "sensor.body_from_lidar.translation");
     require(extrinsic, "rotation_xyzw", "sensor.body_from_lidar.rotation_xyzw");
@@ -349,6 +353,14 @@ void validateInitialConditions(const Config& config) {
     if (!std::isfinite(config.minimum_range) || config.minimum_range < 0 ||
         config.minimum_range >= config.maximum_range)
         throw std::invalid_argument("invalid range limits");
+    if (!(config.self_radius > 0. && config.self_radius < config.maximum_range))
+        throw std::invalid_argument("invalid sensor.self_radius");
+    if (config.self_box) {
+        const auto& box = *config.self_box;
+        for (size_t i = 0; i < 3; ++i)
+            if (!(std::isfinite(box[i]) && std::isfinite(box[i+3]) && box[i] < box[i+3]))
+                throw std::invalid_argument("invalid sensor.self_box");
+    }
     if (!config.body_from_lidar.position.allFinite() ||
         !config.body_from_lidar.rotation.coeffs().allFinite() ||
         std::abs(config.body_from_lidar.rotation.norm() - 1) > .01)
@@ -417,6 +429,8 @@ Config loadConfig(const std::string& path, std::optional<Pose>& base_from_primar
                 throw std::invalid_argument("invalid base_from_primary SE(3)");
             base_from_primary->rotation.normalize();
         }
+        if ((root["sensor"]["self_radius"] || config.self_box) && !base_from_primary)
+            throw std::invalid_argument("sensor self filter requires base_from_primary");
         const auto d=root["duet"];
         checkKeys(d,{"enabled","fixed_lag","rotation_xyzw","translation","rotation_std","translation_std","history_seconds","maximum_history_points_per_sensor"});
         if(d) {

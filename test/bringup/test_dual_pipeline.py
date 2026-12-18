@@ -143,27 +143,26 @@ class TestDualPipeline(unittest.TestCase):
         self.wait_until(lambda: self.odom_clouds and self.base_tfs and self.raw_odom, 10)
         if NAVIGATION:
             self.assertFalse(self.body_clouds or self.posterior)
-            for topic in ('/frontend/cloud_body', '/lidar_odometry', '/backend_node/runtime_map',
+            for topic in ('/frontend/cloud_body', '/localization/lio_world_cloud', '/lidar_odometry', '/backend_node/runtime_map',
                           '/backend_node/odom_path', '/backend_node/optimized_path',
                           '/backend_node/graph_pose', '/backend_node/causal_pose'):
                 self.assertEqual(self.node.count_publishers(topic), 0, topic)
         else:
             self.assertTrue(self.matched_clouds())
-        # Both PointCloud2 and Livox inputs use the original, pre-filter index.
+        # Both decoders must retain original sampling instants, including
+        # nonuniform integer rounding. Two masked returns are never exported.
+        offsets = {(j+1)*100_000_000//(41*41*3+2) for j in range(41*41*3)}
         for stamp in sorted(self.odom_clouds)[::10]:
             cloud = self.odom_clouds[stamp]
             self.assertEqual(cloud.header.frame_id, 'odom')
-            self.assertEqual(cloud.point_step, 32)
+            self.assertEqual(cloud.point_step, 28)
             self.assertEqual([f.name for f in cloud.fields], [
-                'x','y','z','origin_x','origin_y','origin_z','time_offset_ns','source_id'])
+                'x','y','z','origin_x','origin_y','origin_z','time_offset_ns'])
             for i in range(0, cloud.width, max(1, cloud.width // 20)):
-                x,y,z,dt,source = struct.unpack_from('<fffiI', cloud.data, i*32+12)
+                x,y,z,dt = struct.unpack_from('<fffi', cloud.data, i*cloud.point_step+12)
                 self.assertLess(math.dist([x,y,z], [.15,.10,.20]), .01)
                 self.assertLessEqual(dt, 0)
-                j = source & 0x7fffffff
-                self.assertLess(j, 41*41*3)
-                offset = (j+1)*100_000_000//(41*41*3+2)
-                self.assertEqual((stamp+dt-offset)%100_000_000, 0)
+                self.assertIn((stamp+dt)%100_000_000, offsets)
         for m in self.raw_odom + list(self.posterior.values()) + [f.odometry for f in frames]:
             self.assertEqual((m.header.frame_id, m.child_frame_id), ('odom', 'base_link'))
         for m in global_odom:

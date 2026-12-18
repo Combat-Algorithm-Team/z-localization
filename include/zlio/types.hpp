@@ -71,7 +71,7 @@ struct Point {
     std::uint32_t source_index = 0;  // 单路原始消息内的序号，排序、过滤前记录。
 };
 
-/// 选中回波的光心与端点同处参考时刻 IMU 系。联合键为前端代次、采样时刻及来源编号。
+/// 分组光心与逐点端点同处参考时刻 IMU 系。时间为真实采样时间，来源编号仅在前端内部使用。
 struct RayOrigin {
     Vec3 origin;
     Time time;

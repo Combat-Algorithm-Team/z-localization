@@ -203,10 +203,14 @@ struct Config {
     Pose body_from_lidar;
     /// 固定重力模长，m/s²。
     double gravity = 9.81;
-    /// 有效测距下限，m。
-    double minimum_range = .5;
+    /// 可选的软件测距下限，m。默认不截断近距离回波，车身遮罩在解码时独立应用。
+    double minimum_range = 0.;
     /// 有效测距上限，m。
     double maximum_range = 100;
+    /// 以底盘转轴为轴的全高度车身遮罩半径，m。旧配置沿用 0.30 m。
+    double self_radius = .30;
+    /// 可选的局部自车回波区，base_link 系 [xmin,ymin,zmin,xmax,ymax,zmax]，m。
+    std::optional<std::array<double, 6>> self_box;
     /// IMU 系加速度偏置初值及先验中心，m/s²。
     Vec3 initial_accel_bias = Vec3::Zero();
     /// 加速度偏置先验各轴标准差，m/s²。

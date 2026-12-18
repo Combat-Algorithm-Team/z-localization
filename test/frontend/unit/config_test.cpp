@@ -38,6 +38,9 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         InvalidConfig([](Config& c) { c.gravity = std::numeric_limits<double>::quiet_NaN(); }),
         InvalidConfig([](Config& c) { c.maximum_range = c.minimum_range; }),
+        InvalidConfig([](Config& c) { c.self_box.emplace().fill(0.); }),
+        InvalidConfig([](Config& c) { c.self_radius = 0.; }),
+        InvalidConfig([](Config& c) { c.self_radius = std::numeric_limits<double>::quiet_NaN(); }),
         InvalidConfig([](Config& c) { c.map.voxel_size = 0; }),
         InvalidConfig([](Config& c) { c.map.maximum_roots = 0; }),
         InvalidConfig([](Config& c) { c.association_threads = 0; }),

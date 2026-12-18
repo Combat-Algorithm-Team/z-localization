@@ -196,9 +196,8 @@ std::optional<sensor_msgs::msg::PointCloud2> makeRayCloudMessage(
     struct PackedRay {
         float x, y, z, origin_x, origin_y, origin_z;
         std::int32_t time_offset_ns;
-        std::uint32_t source_id;
     };
-    static_assert(sizeof(PackedRay) == 32);
+    static_assert(sizeof(PackedRay) == 28);
     if (points.empty() || points.size() != rays.size() ||
         points.size() > std::numeric_limits<std::uint32_t>::max() / sizeof(PackedRay))
         return std::nullopt;
@@ -209,22 +208,30 @@ std::optional<sensor_msgs::msg::PointCloud2> makeRayCloudMessage(
     out.height = 1;
     out.is_dense = true;
     sensor_msgs::PointCloud2Modifier modifier(out);
-    modifier.setPointCloud2Fields(8,
+    modifier.setPointCloud2Fields(7,
         "x", 1, Field::FLOAT32, "y", 1, Field::FLOAT32, "z", 1, Field::FLOAT32,
         "origin_x", 1, Field::FLOAT32, "origin_y", 1, Field::FLOAT32, "origin_z", 1, Field::FLOAT32,
-        "time_offset_ns", 1, Field::INT32, "source_id", 1, Field::UINT32);
+        "time_offset_ns", 1, Field::INT32);
     modifier.resize(points.size());
     const Time end = messageTime(header.stamp);
     const Mat3 rotation = odom_from_imu.rotation.toRotationMatrix();
+    // 同桶两个光心交错出现，每路只需对新的光心应用一次后验和 P0 变换。
+    const Vec3* previous[2] = {};
+    Eigen::Vector3f transformed[2];
     for (std::size_t i = 0; i < points.size(); ++i) {
         const auto& ray = rays[i];
         if (ray.time > end || ray.time < end + std::numeric_limits<std::int32_t>::min())
             return std::nullopt;
         const Eigen::Vector3f p = (rotation * points[i] + odom_from_imu.position).cast<float>();
-        const Eigen::Vector3f o = (rotation * ray.origin + odom_from_imu.position).cast<float>();
+        const auto sensor = ray.source_id >> 31;
+        if (!previous[sensor] || ray.origin != *previous[sensor]) {
+            transformed[sensor] = (rotation * ray.origin + odom_from_imu.position).cast<float>();
+            previous[sensor] = &ray.origin;
+        }
+        const auto& o = transformed[sensor];
         if (!p.allFinite() || !o.allFinite()) return std::nullopt;
         const PackedRay sample{p.x(), p.y(), p.z(), o.x(), o.y(), o.z(),
-                               static_cast<std::int32_t>(ray.time - end), ray.source_id};
+                               static_cast<std::int32_t>(ray.time - end)};
         std::memcpy(out.data.data() + i * sizeof(sample), &sample, sizeof(sample));
     }
     return out;

@@ -44,13 +44,19 @@
           "colorField": "intensity",
           "pointSize": 2
         },
-        "/backend_node/runtime_map": {
+        "/frontend/cloud_odom": {
           "visible": true,
           "colorMode": "flat",
           "flatColor": "#78b9df",
           "pointSize": 2
         },
-        "/localization/lio_world_cloud": {
+        "/rog_map/overhead": {
+          "visible": false,
+          "colorMode": "flat",
+          "flatColor": "#b3dd6d",
+          "pointSize": 4
+        },
+        "/rog_map/inf_occ": {
           "visible": true,
           "colorMode": "flat",
           "flatColor": "#ffad5c",

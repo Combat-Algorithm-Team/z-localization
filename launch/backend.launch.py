@@ -128,6 +128,10 @@ def generate_launch_description():
         if launch_bool(args['rviz']) and args['output_profile'] != 'debug':
             raise ValueError('rviz requires output_profile:=debug')
         params['output_profile'] = args['output_profile']
+        # DOGMap consumes current rays. Even an all-topic recorder must not
+        # cause the delayed submap to be transformed again in navigation.
+        if args['output_profile'] == 'navigation':
+            params.setdefault('output', {}).setdefault('world_cloud', {})['enabled'] = False
         if args['mode'] not in ('config', 'mapping', 'localization'):
             raise ValueError('mode must be config, mapping or localization')
         if args['mode'] != 'config':

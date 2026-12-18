@@ -25,18 +25,18 @@ TEST(RayCloud, ExactTimesAcrossSecondBoundaryAndCommonTransform) {
     ASSERT_TRUE(result);
     EXPECT_EQ(result->header.frame_id, "odom");
     EXPECT_EQ(messageTime(result->header.stamp), t);
-    ASSERT_EQ(result->point_step, 32u);
-    ASSERT_EQ(result->row_step, 64u);
+    ASSERT_EQ(result->point_step, 28u);
+    ASSERT_EQ(result->row_step, 56u);
+    ASSERT_EQ(result->fields.size(), 7u);
+    EXPECT_EQ(result->fields.back().offset, 24u);
     ASSERT_EQ(result->width, 2u);
     ASSERT_EQ(result->height, 1u);
     sensor_msgs::PointCloud2ConstIterator<float> end(*result, "x"), origin(*result, "origin_x");
     sensor_msgs::PointCloud2ConstIterator<std::int32_t> dt(*result, "time_offset_ns");
-    sensor_msgs::PointCloud2ConstIterator<std::uint32_t> id(*result, "source_id");
-    for (std::size_t i=0; i<2; ++i, ++end, ++origin, ++dt, ++id) {
+    for (std::size_t i=0; i<2; ++i, ++end, ++origin, ++dt) {
         EXPECT_LT((Vec3(end[0], end[1], end[2]) - oi.apply(points[i])).norm(), 1.e-6);
         EXPECT_LT((Vec3(origin[0], origin[1], origin[2]) - oi.apply(rays[i].origin)).norm(), 1.e-6);
         EXPECT_EQ(t + *dt, rays[i].time);
-        EXPECT_EQ(*id, rays[i].source_id);
     }
     for (Time invalid : {t + 1, t + std::numeric_limits<std::int32_t>::min() - 1}) {
         rays[0].time = invalid;
@@ -50,7 +50,7 @@ TEST(RayCloud, ExactTimesAcrossSecondBoundaryAndCommonTransform) {
 
 TEST(SelfMask, IncludesFloatBoundaryAtAnyHeightAndPreservesWatermarks) {
     LidarSource source;
-    source.configure({});
+    source.configure({}, .30);
     Scan scan{{{.30f, 0., 20.}, 11}, {{.22, .22, 0.}, 12}, {{.301, 0., -10.}, 13},
               {{0., -.3, -5.}, 14}, {{.18, .24, 0.}, 15}, {{0., 0., 100.}, 16}};
     for (auto& p : scan) p = source.decode(p.position, p.time);
@@ -62,13 +62,30 @@ TEST(SelfMask, IncludesFloatBoundaryAtAnyHeightAndPreservesWatermarks) {
     EXPECT_EQ(scan.back().time, 16);
 }
 
+TEST(SelfMask, LocalBoxDoesNotEnlargeTheWholeChassisDisk) {
+    LidarSource source;
+    const std::array<double, 6> box{.26, -.15, .30, .36, .02, .41};
+    for (const double sign : {-1., 1.}) {
+        const Pose mount{Eigen::Quaterniond(Eigen::AngleAxisd(sign*.54, Vec3::UnitX())),
+                         {.02, sign*.17, .22}};
+        source.configure(mount, .30);
+        EXPECT_FALSE(source.contains(mount.inverseApply({.32, -.08, .34})));
+        source.configure(mount, .30, box);
+        EXPECT_TRUE(source.contains(mount.inverseApply({.32, -.08, .34})));
+        EXPECT_FALSE(source.contains(mount.inverseApply({.32, -.08, .15})));
+        EXPECT_FALSE(source.contains(mount.inverseApply({.32, .08, .34})));
+        EXPECT_FALSE(source.contains(mount.inverseApply({.37, -.08, .34})));
+        EXPECT_FALSE(source.contains(mount.inverseApply({.32, -.08, .42})));
+    }
+}
+
 TEST(SelfMask, UsesEachLidarMountBeforeRangeFiltering) {
     const Pose bp{Eigen::Quaterniond(Eigen::AngleAxisd(-.52, Vec3::UnitX())), {.025, .154, .2187}};
     const Pose ps{Eigen::Quaterniond(Eigen::AngleAxisd(1.04, Vec3::UnitX())), {0., -.267, -.154}};
     LidarSource primary, secondary;
-    primary.configure(bp);
+    primary.configure(bp, .30);
     secondary.sensor = 1;
-    secondary.configure({bp.rotation * ps.rotation, bp.apply(ps.position)});
+    secondary.configure({bp.rotation * ps.rotation, bp.apply(ps.position)}, .30);
     const Vec3 inside = bp.inverseApply({.1, .2, 7.});
     const Vec3 outside = bp.inverseApply({.1, -.3, -4.});
     Scan scan{{inside, 1}, {ps.inverseApply(inside), 2, 0, 1}, {outside, 3},
@@ -79,6 +96,27 @@ TEST(SelfMask, UsesEachLidarMountBeforeRangeFiltering) {
     EXPECT_EQ(scan[2].position, outside);
     EXPECT_EQ(scan[3].position, ps.inverseApply(outside));
     EXPECT_EQ(scan[1].sensor, 1);
+}
+
+TEST(SelfMask, CommonCylinderAtAllHeightsForTiltedAndOffsetLidars) {
+    LidarSource source;
+    for (const double sign : {-1., 1.}) {
+        const Pose mount{Eigen::Quaterniond(Eigen::AngleAxisd(sign*.54, Vec3::UnitX())),
+                         {.02, sign*.17, .22}};
+        for (const double radius : {.30, .35, .36, .375, .38}) {
+            source.configure(mount, radius);
+            for (const double z : {-2., 0., .34, 1., 20.}) {
+                for (int i = 0; i < 72; ++i) {
+                    const double a = i * .08726646259971647;
+                    for (const double dr : {-.0001, .0001}) {
+                        const double r = radius + dr;
+                        const Vec3 p = mount.inverseApply({r*std::cos(a), r*std::sin(a), z});
+                        EXPECT_EQ(source.contains(p), dr < 0);
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST(BaseOutput, GravityAlignedOriginAndRigidCloudAreConsistent) {

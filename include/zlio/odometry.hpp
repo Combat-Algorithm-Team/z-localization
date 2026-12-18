@@ -48,7 +48,7 @@ public:
         if (config_.duet.adaptive()) config_.duet.profile = DualProfile::Race;
     }
     void setOutputResolution(double resolution);
-    /// 在前端工作线程按订阅情况开关当前云的逐点光心，保留原始点云及滑窗路径。
+    /// 在前端工作线程按订阅情况开关当前云的分组光心，保留原始点云及滑窗路径。
     void setOutputRays(bool enabled) {
         output_rays_ = enabled && (config_.duet.adaptive() || config_.duet.race());
     }

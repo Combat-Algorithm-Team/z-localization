@@ -111,20 +111,21 @@ public:
     }
 
 private:
+    static Pose poseAt(Time time, Projection& context) {
+        if (time == context.reference.time)
+            return context.reference.pose;
+        while (context.segment != context.end && context.segment->end().time < time)
+            ++context.segment;
+        if (context.segment == context.end)
+            throw std::out_of_range("inertial trajectory does not cover the return timestamp");
+        return context.segment->at(time);
+    }
+
     /// 获取回波的世界几何，并复用已提交时段的缓存。
     WorldPoint project(const Point& point, Projection& context) {
         if (const Vec3* cached = cache_.find(point.id, point.time))
             return {*cached, Eigen::Quaterniond::Identity()};
-        Pose pose;
-        if (point.time == context.reference.time)
-            pose = context.reference.pose;
-        else {
-            while (context.segment != context.end && context.segment->end().time < point.time)
-                ++context.segment;
-            if (context.segment == context.end)
-                throw std::out_of_range("inertial trajectory does not cover the return timestamp");
-            pose = context.segment->at(point.time);
-        }
+        const Pose pose = poseAt(point.time, context);
         WorldPoint result{pose.apply((point.sensor ? secondary_ : extrinsic_).apply(point.position)), pose.rotation};
         cache_.remember(point.id, point.time, result.point);
         return result;
@@ -178,16 +179,29 @@ private:
                 rotation * covariance * rotation.transpose(), point.time, point.id};
     }
 
-    /// 去畸变端点减去旋转后的原始射线，得到同系的采样光心。复用逐点插值旋转，
-    /// 平移与杆臂已经作用于端点。后验左乘修正对两者相同，无需再查一次轨迹。
-    RayOrigin rayOrigin(const Geometry& g, std::size_t index, const Vec3& endpoint) const {
-        const auto& raw = g.points[g.first + index].point;
-        if (raw.sensor > 1 || raw.source_index >= (1u << 31))
-            throw std::invalid_argument("ray origin requires a dual-lidar source and 31-bit point index");
-        const auto& lidar = raw.sensor ? secondary_ : extrinsic_;
-        const Vec3 ray = g.reference_inverse *
-                         (g.rotations[index - g.first_new] * (lidar.rotation * raw.position));
-        return {endpoint - ray, raw.time, (std::uint32_t(raw.sensor) << 31) | raw.source_index};
+    /// 体素选点保留时间顺序。两路共用以帧末为锚的 5 ms 桶，按实际保留点计权。
+    /// 只对光心近似。端点、采样时间和滤波观测始终使用原回波。
+    void groupOrigins(std::vector<RayOrigin>& rays, const State& reference,
+                      const Trajectory& trajectory) const {
+        constexpr Time width = 5'000'000;
+        Projection cursor{reference, trajectory.begin(), trajectory.end()};
+        for (std::size_t first = 0; first < rays.size();) {
+            const Time bin = (reference.time - rays[first].time) / width;
+            std::size_t last = first;
+            Time sum = 0;
+            do {
+                // 只累加窗口内偏移，避免绝对时间戳求和溢出。
+                sum += rays[last++].time - reference.time;
+            } while (last < rays.size() && (reference.time - rays[last].time) / width == bin);
+
+            const Time mean = reference.time + sum / static_cast<Time>(last - first);
+            const Pose pose = poseAt(mean, cursor);
+            const Vec3 origins[2] = {
+                reference.pose.inverseApply(pose.apply(extrinsic_.position)),
+                reference.pose.inverseApply(pose.apply(secondary_.position))};
+            for (; first < last; ++first)
+                rays[first].origin = origins[rays[first].source_id >> 31];
+        }
     }
 
     /// 合并有序索引，为更新点与入图点构造观测。
@@ -234,9 +248,16 @@ public:
                 if (!cells.insert(voxelKey(point, output_resolution_)).second)
                     continue;
                 result.output.push_back(point);
-                if (output_rays)
-                    result.rays.push_back(rayOrigin(prepared_geometry, i, point));
+                if (output_rays) {
+                    const auto& raw = prepared_geometry.points[prepared_geometry.first + i].point;
+                    if (raw.sensor > 1 || raw.source_index >= (1u << 31))
+                        throw std::invalid_argument("ray origin requires a dual-lidar source and 31-bit point index");
+                    result.rays.push_back({Vec3::Zero(), raw.time,
+                                           (std::uint32_t(raw.sensor) << 31) | raw.source_index});
+                }
             }
+            if (output_rays)
+                groupOrigins(result.rays, reference, trajectory);
         }
         return result;
     }

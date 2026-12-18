@@ -236,9 +236,7 @@ void Input::addScan(Scan scan) {
             })->time;
     scan.erase(std::remove_if(scan.begin(), scan.end(),
                               [&](const Point& point) {
-                                  const double range = point.position.norm();
-                                  return !point.position.allFinite() || range < minimum_range_ ||
-                                         range > maximum_range_;
+                                  return !validReturn(point.position, minimum_range_, maximum_range_);
                               }),
                scan.end());
 

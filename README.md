@@ -1,6 +1,6 @@
 # TMNT 双雷达无先验 SLAM
 
-基于 [z-localization 的 dev/no-prior-slam](https://github.com/Combat-Algorithm-Team/z-localization/commit/3314450c2f5e24dea04e13b763c12b4ba7321a59)。前端、后端、消息和启动文件在同一个 ROS 2 包 `zlio` 中，前后端独立运行。双 MID-360 共用主 IMU，采用 15 维状态和局部惯性滑窗。驱动包 `livox_ros_driver2` 由父工作区提供。
+基于 [z-localization 的 dev/no-prior-slam](https://github.com/Combat-Algorithm-Team/z-localization/commit/698e4cc8521de698bdeff32ab5b4208a34edb8a0)。前端、后端、消息和启动文件在同一个 ROS 2 包 `zlio` 中，前后端独立运行。双 MID-360 共用主 IMU，采用 15 维状态和局部惯性滑窗。驱动包 `livox_ros_driver2` 由父工作区提供。
 
 ## 在 TMNT_nav 工作区构建
 
@@ -16,9 +16,12 @@ colcon test-result --verbose
 
 ## 数据约定
 
-组合入口为 `ros2 launch zlio bringup.launch.py dual_profile:=adaptive use_uwb:=false driver:=false`。默认接收 `/sensors/primary/points`、`/sensors/secondary/points` 和 `/livox/imu`。IMU 输入比力按 g 换算，自车点过滤半径 0.30 m。
+组合入口为 `ros2 launch zlio bringup.launch.py dual_profile:=adaptive use_uwb:=false driver:=false`。默认接收 `/sensors/primary/points`、`/sensors/secondary/points` 和 `/livox/imu`。IMU 输入比力按 g 换算，自车点过滤半径 0.38 m。
 
 - [lio_tmnt.yaml](config/lio_tmnt.yaml) 保存 2026-12-16 的主副雷达外参和主雷达到转轴的变换。配套 [静态 TF](config/extrinsics.json) 和 [标定记录](config/calibration-source.yaml) 必须一致。安装变化后需要重新标定。
+- [MID-360 官方规格](https://www.livoxtech.com/mid-360/specs) 给出 0.1 m 近距盲区，0.1–0.2 m 精度不保证。两个运行配置都不再设置 `sensor.minimum_range`，缺省不另设距离下限。仍拒绝零距离、非有限和超过 100 m 的点。外部配置仍可显式设置下限。
+- 两份运行配置都把 `sensor.self_radius` 设为 0.38 m，与 DOGMap 的 `self_radius` 一致。在启动时分别用两台雷达到转轴的外参生成投影。每点只用车体 X、Y 两行，X 已超出半径时直接放行，其余按 X² + Y² ≤ r² 过滤，所有高度一致。雷达倾斜，投影仍需雷达自身的 Z 分量。未设置局部 `self_box`。外部配置可选用该框，旧配置省略半径时仍默认 0.30 m。
+- 12 月 16 日四桩包中，排除估计桩区后，前右侧随车回波最远到 0.3763 m。0.38 m 是该包的工程取值。滤掉的区域也包含真实近物，改装和姿态变化后须复核。自车点过滤与规划碰撞半径分别配置。
 - `/odometry` 为 odom → base_link。前端计算转轴位置和速度，后端应用单位车体外参。
 - `/zlio/base_accel` 使用 `geometry_msgs/msg/AccelStamped`。按同一时间戳与里程计配对。线加速度在 base_link 表达，已去偏、补重力、补向心和切向项。角加速度采用前后各两帧陀螺中心差分，200 Hz 下延后约 10 ms 发布。固定外参输出的朝向随传感器支架转动。
 
@@ -32,27 +35,26 @@ colcon test-result --verbose
 | 车体系 `/frontend/cloud_body`、同戳后验 `/lidar_odometry` | 关闭 | 开启 | 开启 |
 | 累计地图、轨迹、回环连线和可视化标记 | 关闭 | 关闭 | 按 YAML |
 | Adaptive 的 `/backend_node/causal_pose` 和 `/backend_node/graph_pose` | 关闭 | 关闭 | 开启 |
-| 世界云 `/localization/lio_world_cloud` | 按 YAML | 按 YAML | 按 YAML |
+| 世界云 `/localization/lio_world_cloud` | 关 | 按 YAML | 按 YAML |
 
 表中为 TMNT 无先验组合入口。标定地面用 `ros2 launch zlio bringup.launch.py output_profile:=calibration`，排查内部图时用 `output_profile:=debug`。查看实际档位可执行 `ros2 param get /zlio output_profile` 和 `ros2 param get /backend_node output_profile`。HERO 中的 `/body/pose`、`/body/odometry` 由父工作区的兼容节点提供。
 
 - 关闭输出不改变自车过滤、车体坐标、滑窗或回环。后端仍使用 `/frontend/frame`、`/frontend/odometry` 和会话信息。近期评分另用 `/frontend/recent_frame` 携带同戳后验和体坐标点，不依赖公开的车体系云。
-- 默认保留 DOGMap 使用的 `/localization/lio_world_cloud`。这是退窗后的低频子图。只有将所有使用者迁至实时增强云之后，才可在后端配置中设置 `output.world_cloud.enabled: false`。关闭历史可视化不影响地图保存服务。
+- 导航档关闭退窗后的低频子图 `/localization/lio_world_cloud`。DOGMap 使用 `/frontend/cloud_odom`。关闭历史可视化不影响地图保存服务。
 - 前端按订阅情况准备增强字段和独立的车体系输出。后端在有订阅时才转换世界云、合成累计地图或构造完整路径。调试档停车后首次订阅路径时，可等待一个地图发布周期。查看已缓存的静态图或路径请使用 transient local QoS。
 
 ### 实时增强云
 
-`/frontend/cloud_odom` 为 `sensor_msgs/msg/PointCloud2`，默认坐标系 `odom`，三档格式相同。每点 32 字节，字段如下。
+`/frontend/cloud_odom` 为 `sensor_msgs/msg/PointCloud2`，默认坐标系 `odom`，三档格式相同。每点 28 字节。相对原 32 字节增强云，点数据量减少 12.5%。
 
 | 字节偏移 | 字段 | 类型 | 含义 |
 |---|---|---|---|
 | 0、4、8 | `x`、`y`、`z` | float32 | 保留回波的去畸变端点，m |
-| 12、16、20 | `origin_x`、`origin_y`、`origin_z` | float32 | 同一雷达采样时的光心，m |
+| 12、16、20 | `origin_x`、`origin_y`、`origin_z` | float32 | 对应雷达的 5 ms 分组光心，m |
 | 24 | `time_offset_ns` | int32 | 相对云头时间的偏移，ns，非正 |
-| 28 | `source_id` | uint32 | 最高位为雷达编号（主 0，副 1），低 31 位为原输入包内从 0 开始的点序号 |
 
-1. 每个输出体素保留实际回波，沿用逐点插值姿态和该雷达外参。光心和端点用同一个后验变换到 odom。射线清除应从光心指向端点，若换系须一起变换两者。
-2. 使用整数计算 `sample_ns = header.stamp.sec * 1000000000 + header.stamp.nanosec + time_offset_ns`。在同一 `/frontend/session` 的 `(instance_id, epoch)` 内，按 `(sample_ns, source_id)` 去重。发生重置、换代或回放重启时清空缓存。序号来自原始 PointCloud2 行优先索引或 CustomMsg 过滤前的索引，单用序号会跨包重复。此约定要求同一雷达的源时间正常单调。
+1. 端点逐点去畸变。每个输出体素选定实际回波后，按 `(帧末时间 − 采样时间) / 5,000,000 ns` 向下取整分组。两台雷达共用组内所有保留回波的平均时刻，只查询一次前端惯性轨迹，再分别应用两台雷达的外参。光心和端点使用同一个后验变换进入 odom。若换系，须一起变换两者。
+2. 逐点采样时刻仍按 `sample_ns = header.stamp.sec * 1000000000 + header.stamp.nanosec + time_offset_ns` 计算。雷达编号和输入点序号只在前端内部使用。不同回波可能同戳，不能按采样时刻合并。重放去重可在同一 `/frontend/session` 代次内按云头时间判重，换代时清空记录。
 3. 读取 XYZ 时按字段名和 `point_step` 解码。Humble Python 可用 `p = sensor_msgs_py.point_cloud2.read_points(msg, field_names=['x', 'y', 'z'])`，再按 `p['x']` 等取值。旧版 `read_points_numpy` 可能拒绝含整数元数据的消息。增强云比旧版单路 XYZ 云大，减少发布者数量不保证带宽等比例下降。
 
 ## 无先验运行

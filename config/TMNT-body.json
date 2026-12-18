@@ -57,13 +57,13 @@
           "colorField": "intensity",
           "pointSize": 2
         },
-        "/backend_node/runtime_map": {
+        "/rog_map/inf_occ": {
           "visible": true,
           "colorMode": "flat",
           "flatColor": "#91b6cf",
           "pointSize": 2
         },
-        "/localization/lio_world_cloud": {
+        "/frontend/cloud_odom": {
           "visible": true,
           "colorMode": "flat",
           "flatColor": "#fad496",
@@ -78,7 +78,7 @@
         "/minco_trajectory": {
           "visible": true
         },
-        "/body/pose": {
+        "/localization/odometry": {
           "visible": true,
           "color": "#51ff8c",
           "shaftLength": 0.32,
@@ -153,7 +153,7 @@
       "showFullMessageForDiff": false
     },
     "RawMessages!body": {
-      "topicPath": "/body/pose.pose.position",
+      "topicPath": "/localization/odometry.pose.pose.position",
       "diffEnabled": false,
       "diffMethod": "custom",
       "diffTopicPath": "",

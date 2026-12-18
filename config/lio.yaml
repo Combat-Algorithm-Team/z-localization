@@ -1,8 +1,13 @@
-# Primary .109 / secondary .123; calibration provenance in calibration-source.yaml.
+# TMNT .109/.123，2026-12-16 双雷达配准、固定底盘五圈转轴与四向平移前向。
+# T_BP = T_BI * T_IP。换装、支架相对底盘活动时不可沿用。
+base_from_primary:
+  rotation_xyzw: [0.00043098624895720946, 0.2631301647125558, 0.9647584049453245, -0.0018843451248877015]
+  translation: [0.0016750841047803475, 0.16613675334688524, 0.22373502449890945]
 sensor:
   gravity: 9.81
-  minimum_range: 0.5
   maximum_range: 100.0
+  # base_link 转轴全高度自车圆柱，米。与 DOGMap 的 self_radius 同步。
+  self_radius: 0.38
   body_from_lidar:
     rotation_xyzw:
     - 0

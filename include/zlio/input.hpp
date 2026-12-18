@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -15,6 +16,12 @@
 #include "zlio/config.hpp"
 
 namespace zlio {
+
+/// 主副雷达输入和副雷达重入探测共用。零点不是有效回波。
+inline bool validReturn(const Vec3& position, double minimum, double maximum) {
+    const double range = position.norm();
+    return std::isfinite(range) && range > 0. && range >= minimum && range <= maximum;
+}
 
 /// 表示输入中断或历史缺失使当前估计会话无法继续连续传播。
 class InputDiscontinuity : public std::runtime_error {

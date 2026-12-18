@@ -25,6 +25,35 @@ Imu sample(Time time, double acceleration = 0) {
     return value;
 }
 
+TEST(Input, KeepsCloseDualReturnsAndRejectsInvalidRangesWithoutMovingPacketEnd) {
+    Input input(Config{}, {});
+    input.addImu(sample(100));
+    input.addScan({{Vec3(.23, 0, 0), 10, 0, 0},
+                   {Vec3(0, .49, 0), 20, 0, 1},
+                   {Vec3::Zero(), 30},
+                   {Vec3(std::numeric_limits<double>::quiet_NaN(), 0, 0), 40},
+                   {Vec3(0, std::numeric_limits<double>::infinity(), 0), 50},
+                   {Vec3(0, 0, 101), 60}});
+    const auto packet = input.takeStartup();
+    ASSERT_TRUE(packet);
+    ASSERT_EQ(packet->points.size(), 2U);
+    EXPECT_EQ(packet->points[0].sensor, 0);
+    EXPECT_EQ(packet->points[1].sensor, 1);
+    EXPECT_EQ(packet->end, 60);
+}
+
+TEST(Input, HonorsExplicitLowerBound) {
+    Config config;
+    config.minimum_range = .25;
+    Input input(config, {});
+    input.addImu(sample(100));
+    input.addScan({{Vec3(.24, 0, 0), 10}, {Vec3(.25, 0, 0), 20}});
+    const auto packet = input.takeStartup();
+    ASSERT_TRUE(packet);
+    ASSERT_EQ(packet->points.size(), 1U);
+    EXPECT_EQ(packet->points.front().time, 20);
+}
+
 TEST(ImuHistory, InterpolatesAndRetainsOriginalIntervalAtWatermark) {
     ImuHistory history;
     history.push(sample(100, 1));
@@ -270,6 +299,55 @@ TEST(RayOrigins, BothSensorsFollowAcquisitionPoseAndSurviveSelection) {
         EXPECT_NEAR((enabled.output[n] - metadata.origin).norm(), raw.position.norm(), 1e-11);
         ++n;
     }
+}
+
+TEST(RayOrigins, SharedMeanAfterVoxelSelectionAcrossSegmentsAndFiveMsBoundary) {
+    Config config;
+    config.body_from_lidar = {expRotation(Vec3(.12, .21, -.03)), Vec3(-.01, -.02, .05)};
+    config.duet.primary_from_secondary = {expRotation(Vec3(.52, -.1, .07)), Vec3(.3, -.2, .1)};
+    State start;
+    start.time = 1'797'405'988'989'123'456LL;
+    start.pose = {expRotation(Vec3(.1, -.3, .4)), Vec3(3., -2., 1.)};
+    start.velocity = Vec3(3., -1., .4);
+    Imu a = sample(start.time), b = sample(start.time + 7'000'000), c = sample(start.time + 12'500'000);
+    a.angular_velocity = b.angular_velocity = c.angular_velocity = Vec3(.3, .5, 4.);
+    ImuSegment first(start, a, b, Vec3::Zero()), second(first.end(), b, c, Vec3::Zero());
+    Trajectory trajectory;
+    trajectory.append(first);
+    trajectory.append(second);
+    const auto& ref = second.end();
+    // 每组的时刻按保留回波计权。恰好 5 ms 的点和相隔 1 ns 的点分属不同的桶。
+    const Time age[] = {11'000'000, 9'000'000, 8'000'000, 5'000'000, 4'999'999, 1'800'000, 0};
+    const Time mean[] = {11'000'000, 7'333'333, 7'333'333, 7'333'333, 2'266'666, 2'266'666, 2'266'666};
+    std::vector<WindowPoint> raw;
+    for (unsigned i = 0; i < 7; ++i)
+        raw.push_back({{Vec3(1. + i, .2, 1.), ref.time - age[i], i, std::uint8_t(i % 2), i}});
+    auto duplicate = raw[1];
+    duplicate.point.id = duplicate.point.source_index = 7;
+    raw.insert(raw.begin() + 2, duplicate);
+
+    Preparation prep(config);
+    prep.setOutputResolution(.02);
+    AdaptiveSampler sampler;
+    const auto result = prep.build({raw.begin(), raw.end()}, ref, trajectory,
+                                   {start.time, start.time}, sampler, true);
+    ASSERT_EQ(result.rays.size(), 7u);
+    ASSERT_EQ(result.output.size(), 7u);
+    const auto at = [&](Time t) { return t <= b.time ? first.at(t) : second.at(t); };
+    for (unsigned i = 0; i < 7; ++i) {
+        const auto& point = raw[i + (i >= 2)].point;
+        const auto world = [&](Time t, const Vec3& v) {
+            const Vec3 primary = point.sensor ? config.duet.primary_from_secondary.apply(v) : v;
+            return at(t).apply(config.body_from_lidar.apply(primary));
+        };
+        EXPECT_EQ(result.rays[i].time, point.time);
+        EXPECT_LT((ref.pose.apply(result.rays[i].origin) -
+                   world(ref.time - mean[i], Vec3::Zero())).norm(), 1.e-11);
+        EXPECT_LT((ref.pose.apply(result.output[i]) -
+                   world(point.time, point.position)).norm(), 1.e-11);
+    }
+    EXPECT_EQ(result.rays[1].origin, result.rays[3].origin);
+    EXPECT_EQ(result.rays[4].origin, result.rays[6].origin);
 }
 
 TEST(RayOrigins, RejectSourceIndexCollisions) {
